@@ -1,6 +1,7 @@
 """Standalone Linux NFC helper. Only standard library imports work under python -I -S."""
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -99,100 +100,31 @@ def _check_status(data):
         raise ValueError("Invalid netlink status")
 
 
-# Linux NFC target attributes and maximum byte lengths (linux/nfc.h).
-_CARD_FIELDS = {5: ("atqa", 2), 6: ("sak", 1), 7: ("uid", 10),
-                8: ("sensb", 12), 9: ("sensf", 18), 26: ("dsfid", 1),
-                27: ("iso_uid", 8), 32: ("ats", 254)}
-_MAX_DATA = 1024
+# Only the two explicit public ID fields in linux/nfc.h. Never use a
+# discovery index or the rest of a radio response as a device identity.
+NFCID1, ISO15693_UID = 7, 27
 
 
-def _read_card(raw, protocol, fields, stopped):
-    """Only fixed Type 2 READ and Type 4 NDEF selection/read operations."""
-    result = dict(fields, protocol=protocol, status="metadata", data="")
-    data = bytearray()
-    deadline = time.monotonic() + 1.5
-
-    def exchange(command):
-        remaining = deadline - time.monotonic()
-        if stopped.is_set() or remaining <= 0:
-            raise TimeoutError
-        raw.settimeout(min(remaining, 0.5))
-        raw.sendall(command)
-        packet = raw.recv(512)
-        # Linux NFC SOCK_SEQPACKET prefixes successful responses with zero.
-        if packet[:1] != b'\x00':
-            raise ValueError
-        return packet[1:]
-
-    def apdu(command):
-        response = exchange(command)
-        if response[-2:] != b'\x90\x00':
-            if response[-2:] in (b'\x69\x82', b'\x69\x85'):
-                raise PermissionError
-            raise ValueError
-        return response[:-2]
-
-    def binary(offset, size):
-        data = apdu(struct.pack(">BBHB", 0, 0xb0, offset, size))
-        if len(data) != size:
-            raise ValueError
-        return data
-
-    try:
-        if protocol == 2 and fields.get("sak", "00") == "00":
-            header = exchange(b'\x30\x00')
-            if len(header) != 16 or header[12] != 0xe1:
-                raise ValueError
-            if header[15] >> 4:
-                raise PermissionError
-            size = header[14] * 8
-            limit = min(size, 1008)
-            for offset in range(0, limit, 16):
-                block = exchange(bytes((0x30, 4 + offset // 4)))
-                if len(block) != 16:
-                    raise ValueError
-                data.extend(block[:limit - offset])
-        elif protocol in (4, 6):
-            apdu(bytes.fromhex("00 A4 04 00 07 D2760000850101 00"))
-            apdu(bytes.fromhex("00 A4 00 0C 02 E103"))
-            cc = binary(0, 15)
-            if cc[7:9] != b'\x04\x06' or cc[9:11] in (b'\x00\x00', b'\xff\xff'):
-                raise ValueError
-            if cc[13]:
-                raise PermissionError
-            chunk = min(240, int.from_bytes(cc[3:5], "big"))
-            if not chunk:
-                raise ValueError
-            apdu(bytes.fromhex("00 A4 00 0C 02") + cc[9:11])
-            size = int.from_bytes(binary(0, 2), "big")
-            limit = min(size, _MAX_DATA)
-            for offset in range(0, limit, chunk):
-                data.extend(binary(2 + offset, min(chunk, limit - offset)))
-        else:
-            return result
-        result["status"] = "partial" if size > limit else "ok"
-    except PermissionError:
-        result["status"] = "restricted"
-    except (OSError, ValueError):
-        result["status"] = "partial" if data else "unavailable"
-    result["data"] = data.hex()
-    return result
-
-
-def _parse_card(line):
-    card = json.loads(line)
-    limits = dict(_CARD_FIELDS.values(), data=_MAX_DATA)
-    if (not isinstance(card, dict) or type(card.get("protocol")) is not int
-            or card["protocol"] not in range(1, 8) or "data" not in card
-            or card.get("status") not in ("ok", "partial", "metadata", "restricted", "unavailable")):
-        raise ValueError
-    for key, value in card.items():
-        if key in ("protocol", "status"):
-            continue
-        if (key not in limits or not isinstance(value, str) or len(value) > limits[key]*2
-                or not re.fullmatch(r"(?:[0-9a-f]{2})*", value)):
-            raise ValueError
-    return card
+def session_label(fields, key):
+    """Opaque comparison label valid only until this helper exits."""
+    if NFCID1 in fields and ISO15693_UID in fields:
+        return "ambiguous"
+    if NFCID1 in fields:
+        uid = bytes(fields[NFCID1])
+        if len(uid) not in (4, 7, 10):
+            return "missing"
+        if len(uid) == 4 and uid[0] == 0x08:
+            return "random"
+        if len(uid) == 4 and uid[0] & 0x0f == 0x0f:
+            return "nonunique"
+        namespace = b"A"
+    elif ISO15693_UID in fields and len(fields[ISO15693_UID]) == 8:
+        namespace, uid = b"V", bytes(fields[ISO15693_UID])
+    else:
+        return "missing"
+    if not any(uid) or all(value == 255 for value in uid):
+        return "missing"
+    return hashlib.blake2b(namespace + uid, key=key, digest_size=16).hexdigest()
 
 
 class _Stopped(Exception):
@@ -238,7 +170,7 @@ class _Netlink:
         return family, seq, flags, body
 
     def request(self, family, cmd, attrs, reply=None, *, target_protocols=None,
-                allow_stopped=False, card=None):
+                allow_stopped=False, reader=None):
         self.seq += 1
         flags = NLM_F_REQUEST
         dumping = target_protocols is not None
@@ -280,18 +212,15 @@ class _Netlink:
                 if response == reply:
                     if not dumping:
                         return values
-                    fields = _attrs(values, TARGET_INDEX, PROTOCOLS,
-                                    *(_CARD_FIELDS if card is not None else ()))
+                    fields = _attrs(values, TARGET_INDEX, PROTOCOLS, NFCID1, ISO15693_UID)
                     target = _number(fields, TARGET_INDEX)
                     common = _number(fields, PROTOCOLS) & target_protocols & NFC_PROTOCOL_MASK
+                    if reader is not None:
+                        reader.label = "ambiguous" if saw_target else session_label(fields, reader.key)
                     saw_target = True
                     if common and selected is None:
                         protocol = (common & -common).bit_length() - 1
                         selected = target, protocol
-                        if card is not None:
-                            for key, (label, limit) in _CARD_FIELDS.items():
-                                if key in fields and 0 < len(fields[key]) <= limit:
-                                    card[label] = fields[key].hex()
                     # Attribute views also reference the unused UID bytes.
                     # Release the datagram before blocking for another part.
                     del fields, values, data, record
@@ -348,12 +277,6 @@ class _Netlink:
                 # command interrupts the pause. The first detection has no delay.
                 if present and reader is not None:
                     reader.pause_before_repoll()
-                # Finish releasing any activated target before restarting discovery.
-                if reader is not None and reader.restart.is_set():
-                    reader.restart.clear()
-                    self.events.clear()
-                    present = ready = False
-                    target = None
                 try:
                     self.request(self.family, START_POLL, poll)
                 except _Stopped:
@@ -366,16 +289,6 @@ class _Netlink:
                 while not self.stopped.is_set():
                     deadline = last_found + PRESENCE_QUIET_SECONDS if present else None
                     event = self.wait_event(index, wire_name, target, reader, deadline)
-                    if (event != TARGETS_FOUND and reader is not None
-                            and reader.restart.is_set()):
-                        try:
-                            self.request(self.family, STOP_POLL, device)
-                        except OSError as exc:
-                            # A detection can end the poll before STOP_POLL arrives.
-                            if exc.errno != errno.EALREADY:
-                                raise
-                        polling = False
-                        break
                     if event != TARGETS_FOUND:
                         if present and (event == TARGET_LOST or
                                         time.monotonic() - last_found >= PRESENCE_QUIET_SECONDS):
@@ -383,10 +296,8 @@ class _Netlink:
                             present = False
                         continue
                     polling = False  # TARGETS_FOUND ends the kernel poll.
-                    request_id = reader.pending if reader else None
-                    card = {} if request_id is not None else None
                     selection = self.request(self.family, GET_TARGET, device, GET_TARGET,
-                                             target_protocols=protocols, card=card)
+                                             target_protocols=protocols, reader=reader)
                     if selection is None:  # A tag left between TARGETS_FOUND and GET_TARGET.
                         if present:
                             emit("lost", {"device_name": name, "device_index": index})
@@ -401,10 +312,6 @@ class _Netlink:
                         with closing(socket.socket(AF_NFC, socket.SOCK_SEQPACKET,
                                                    NFC_SOCKPROTO_RAW)) as raw:
                             _connect_target(raw, index, target, protocol)
-                            if card is not None and reader.pending == request_id:
-                                result = _read_card(raw, protocol, card, self.stopped)
-                                reader.complete(request_id, result)
-                                del result, card
                     except OSError as exc:
                         gone_errors = {errno.ENODEV, errno.ENXIO, errno.ENOTCONN,
                                        getattr(errno, "EHOSTDOWN", -1)}
@@ -417,7 +324,10 @@ class _Netlink:
                     if expired:
                         emit("lost", {"device_name": name, "device_index": index})
                     if not present or expired:
-                        emit("found", {"device_name": name, "device_index": index})
+                        if reader is not None:
+                            emit("sample", reader.label)
+                        else:
+                            emit("found", {"device_name": name, "device_index": index})
                     present = True
                     last_found = time.monotonic()
                     # Releasing the raw socket deactivates this target. Restart
@@ -447,8 +357,6 @@ class _Netlink:
                 if cmd == TARGET_LOST and source in (index, wire_name) and lost_target == target:
                     return cmd
                 continue
-            if reader and reader.restart.is_set():
-                return None
             timeout = None if deadline is None else deadline - time.monotonic()
             if timeout is not None and timeout <= 0:
                 return None
@@ -457,8 +365,7 @@ class _Netlink:
                 if not ready:
                     return None
                 if reader.control in ready:
-                    reader.handle_commands()
-                    continue
+                    raise _Stopped
             self.receive()
         return None
 
@@ -523,42 +430,25 @@ _EVENTS = {line.encode("ascii"): event for event, line in _LINES.items()}
 
 
 class _Reader:
-    """One outstanding scan. A newer command invalidates any in-flight read."""
+    """Session-local comparison key. The parent can only stop monitoring."""
+
     def __init__(self, control=None):
         self.control = control
-        self.sequence = 0
-        self.pending = None
-        self.restart = threading.Event()
+        self.key = os.urandom(32)
+        self.label = "missing"
 
     def pause_before_repoll(self):
-        if self.control is not None and self.pending is None:
-            if select.select([self.control], [], [], HELD_TAG_INTERVAL)[0]:
-                self.handle_commands()
-
-    def handle_commands(self):
-        commands = os.read(self.control, 256)
-        if not commands:
+        if self.control is not None and select.select([self.control], [], [], HELD_TAG_INTERVAL)[0]:
             raise _Stopped
-        for command in commands:
-            if command == ord("F"):
-                self.restart.set()
-            elif command in b"RC":
-                self.sequence += 1
-                self.pending = self.sequence if command == ord("R") else None
-            else:
-                raise _Stopped
-
-    def complete(self, request_id, result):
-        if self.pending != request_id:
-            return
-        self.pending = None
-        print(str(request_id) + " " + json.dumps(result), flush=True)
 
 
 def run_helper():
     """Only monitor nfc0. EOF stops the helper. No caller-supplied card commands."""
     def send(event, _info=None):
-        print(_LINES[event], end="", flush=True)
+        if event == "sample":
+            print("sample", _info, flush=True)
+        else:
+            print(_LINES[event], end="", flush=True)
 
     if select.select([sys.stdin], [], [], 0)[0]:
         return  # The app stopped while the authorization dialog was open.

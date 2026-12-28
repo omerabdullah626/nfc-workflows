@@ -210,26 +210,18 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([request[1] for request in self.sock.requests], [3, 1, 2, 6, 7])
         self.assertTrue(self.sock.device_is_up)
 
-    def test_requested_scan_uses_held_target_without_second_chime(self):
+    def test_one_private_sample_for_held_target(self):
         reader = self.monitor.reader = nfc_monitor._Reader()
-        self.sock.start_events = [found()]
-        target = TARGET + attr(6, b"\x08")
+        self.sock.start_events = [found(), found()]
+        fields = attr(7, b"\x04abcdef")
+        target = number(4, 99) + number(3, 4) + fields
         self.sock.dump = lambda seq: [message(8, target, seq, flags=2), done(seq)]
-        with patch("builtins.print") as output:
-            self.monitor.start()
-            self.assertEqual(self.events.get(timeout=1), ("ready", {}))
-            self.assertEqual(self.events.get(timeout=1), ("found", DETAIL))
-            self.assertTrue(self.sock.second_started.wait(1))
-            output.assert_not_called()
-            reader.pending = 1
-            self.sock.inbox.put((found(), (0, 0)))
-            self.assertTrue(self.sock.third_started.wait(1))
-            self.monitor.stop()
-            self.assertTrue(self.events.empty())
-            output.assert_called_once()
-            line = output.call_args.args[0]
-            self.assertTrue(line.startswith("1 "))
-            self.assertEqual(nfc_monitor._parse_card(line[2:])["uid"], b"secret".hex())
+        self.monitor.start()
+        self.assertEqual(self.events.get(timeout=1), ("ready", {}))
+        label = nfc_monitor.session_label({7: b"\x04abcdef"}, reader.key)
+        self.assertEqual(self.events.get(timeout=1), ("sample", label))
+        self.assertTrue(self.sock.third_started.wait(1))
+        self.assertTrue(self.events.empty())
 
     def test_matching_removal_rearms_immediately(self):
         self.sock.start_events = [found()]
@@ -241,19 +233,6 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(self.events.get(timeout=1), ("lost", DETAIL))
             self.sock.inbox.put((found(), (0, 0)))
             self.assertEqual(self.events.get(timeout=1), ("found", DETAIL))
-
-    def test_refresh_restarts_poll_and_rearms_chime(self):
-        reader = self.monitor.reader = nfc_monitor._Reader()
-        self.sock.start_events = [found()]
-        self.monitor.start()
-        self.assertEqual(self.events.get(timeout=1), ("ready", {}))
-        self.assertEqual(self.events.get(timeout=1), ("found", DETAIL))
-        self.assertTrue(self.sock.second_started.wait(1))
-        reader.restart.set()
-        self.assertEqual(self.events.get(timeout=1), ("ready", {}))
-        self.assertEqual([r[1] for r in self.sock.requests[-2:]], [7, 6])
-        self.sock.inbox.put((found(), (0, 0)))
-        self.assertEqual(self.events.get(timeout=1), ("found", DETAIL))
 
     def test_rearmed_poll_detects_next_tap_after_quiet(self):
         self.sock.start_events = [found()]
@@ -482,11 +461,8 @@ class ControlTests(unittest.TestCase):
             reader.pause_before_repoll()
             wait.assert_called_once_with([read_fd], [], [], nfc_monitor.HELD_TAG_INTERVAL)
         os.write(write_fd, b"R")
-        reader.pause_before_repoll()
-        self.assertEqual(reader.pending, 1)
-        with patch("select.select") as wait:
+        with self.assertRaises(nfc_monitor._Stopped):
             reader.pause_before_repoll()
-            wait.assert_not_called()
 
     def test_removal_wait_has_a_deadline(self):
         reader = nfc_monitor._Reader(0)
@@ -503,14 +479,7 @@ class ControlTests(unittest.TestCase):
         sock, peer = socket.socketpair()
         with sock, peer:
             link = nfc_monitor._Netlink(sock, threading.Event())
-            os.write(write_fd, b"RCRF")
             os.close(write_fd)
-            with patch("select.select", wraps=select.select) as wait:
-                link.wait_event(0, b"nfc0", None, reader, None)
-                wait.assert_called_once_with([sock, read_fd], [], [], None)
-            self.assertEqual(reader.pending, 3)
-            self.assertTrue(reader.restart.is_set())
-            reader.restart.clear()
             with self.assertRaises(nfc_monitor._Stopped):
                 link.wait_event(0, b"nfc0", None, reader, None)
 

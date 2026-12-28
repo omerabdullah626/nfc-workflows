@@ -4,10 +4,11 @@ from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 
-from nfc_monitor import _EVENTS, _parse_card
+from nfc_monitor import _EVENTS
 
 
 _SOURCE = Path(__file__).resolve().with_name("nfc_monitor.py")
@@ -44,7 +45,6 @@ class PkexecTagMonitor:
         self._error = on_error
         self._stopped = threading.Event()
         self._thread = None
-        self._sequence = 0
         self._process = None
         self._lock = threading.Lock()
 
@@ -71,25 +71,6 @@ class PkexecTagMonitor:
         if message and not self._stopped.is_set():
             self._error(message)
 
-    def restart_poll(self):
-        return self._control(b"F")
-
-    def scan(self, active):
-        return self._control(b"R" if active else b"C")
-
-    def _control(self, command):
-        with self._lock:
-            if self._stopped.is_set() or self._process is None:
-                return None
-            try:
-                os.write(self._process.stdin.fileno(), command)
-            except (ValueError, OSError):
-                return None
-            if command == b"F":
-                return True
-            self._sequence += 1
-            return self._sequence
-
     def _authorize(self):
         source = _SOURCE.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
@@ -111,17 +92,16 @@ class PkexecTagMonitor:
         message = None
         try:
             while not self._stopped.is_set():
-                line = process.stdout.readline(4096)
+                line = process.stdout.readline(128)
                 if not line or self._stopped.is_set():
                     break
                 event = _EVENTS.get(line)
-                if line[:1].isdigit() and line.endswith(b"\n"):
-                    token, _, body = line.partition(b" ")
-                    self._emit("card", (int(token), _parse_card(body)))
-                    del body, line
+                match = re.fullmatch(rb"sample ([0-9a-f]{32}|missing|random|nonunique|ambiguous)\n", line)
+                if match:
+                    self._emit("sample", match[1].decode("ascii"))
                     continue
                 if event not in ("found", "lost", "ready"):
-                    message = "NFC tag monitoring failed. Check the reader and click Refresh."
+                    message = "NFC tag monitoring failed. Check the reader and reopen the test."
                     break
                 self._emit(event, {})
         except (OSError, ValueError, RecursionError):
@@ -133,7 +113,7 @@ class PkexecTagMonitor:
         if not self._stopped.is_set():
             if message is None:
                 message = {
-                    126: "NFC monitor authorization cancelled. Click Refresh to retry.",
+                    126: "NFC monitor authorization cancelled. Reopen the test to retry.",
                     127: "NFC monitor authorization failed. Check your graphical polkit agent.",
-                }.get(status, "NFC monitor stopped unexpectedly. Click Refresh to retry.")
+                }.get(status, "NFC monitor stopped unexpectedly. Reopen the test to retry.")
             self._error(message)
