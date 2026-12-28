@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from workflows import Pairing, TapGate
 from nfc_monitor import card_label
-from nfc_launcher import PkexecTagMonitor
+from nfc_launcher import TagMonitor
 
 
 A, B = "a"*32, "b"*32
@@ -67,7 +67,7 @@ class TestIdentity(unittest.TestCase):
     def test_parser_rejects_raw_uid(self):
         for value in (A, "random", "04abcd12"):
             callback = Mock()
-            monitor = PkexecTagMonitor(callback, Mock(), key=bytes(32))
+            monitor = TagMonitor(callback, Mock(), key=bytes(32))
             monitor._process = Mock(stdout=io.BytesIO(f"sample {value}\n".encode()))
             monitor._read()
             if value == "04abcd12":

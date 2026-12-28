@@ -25,6 +25,24 @@ cd nfc-workflows
 
 Run the app as your normal user. Installation creates a menu shortcut and enables **Start at login** for this account. Both entries point to this checkout. If you move it, rerun the install command there.
 
+## Stop repeated password prompts
+
+Quit NFC Workflows, then run this once in the repository from your normal account on a systemd laptop. Review the setup script before granting administrator access.
+
+```sh
+sudo /usr/bin/python3 -I -S reader_setup.py
+```
+
+Reopen NFC Workflows. Your saved cards and login preference stay in place. With this option enabled, starting the app and signing in after reboot use the reader service without a password prompt. Keep the NFC radio enabled. This setting only affects NFC Workflows.
+
+The installer copies a fixed reader into `/usr/local/lib/nfc-workflows-monitor.py` and installs two units under `/etc/systemd/system`. The system manager listens on `/run/nfc-workflows.sock` with mode 0600 for the installing account. Any process running as that account can request reader events. Installing again for another account replaces the previous assignment.
+
+The helper starts on demand as a separate dynamic user with CAP_NET_ADMIN for kernel NFC operations. It can create only NFC and netlink sockets. It exits on disconnect. The GUI, database and actions remain under your desktop account. The setup does not give the Python interpreter permanent privileges or change sudo or polkit policies.
+
+- Check the listener with `systemctl status nfc-workflows.socket`. If it is installed but unavailable, the app reports an error instead of prompting again.
+- To update the installed helper after a reader code change, quit and rerun setup. Pulling GUI updates alone does not replace system files.
+- To restore the original per-launch prompt, quit and run `sudo /usr/bin/python3 -I -S reader_setup.py --remove`. Assignments are preserved.
+
 ## Pair and use a card
 
 1. Enable NFC, quit other reader apps and keep cards away from the reader.
@@ -39,7 +57,7 @@ Actions are submitted in order. Apps can finish opening in a different order. An
 
 - **Hide** on the dashboard keeps listening. Open **NFC Workflows** from Applications to bring the same window back. **Quit** or closing the window stops the reader for this session.
 - **Pause** persists across restarts. **Disable** affects just the selected workflow.
-- With **Start at login** enabled, the app starts hidden after desktop sign-in if at least one workflow is enabled and listening is unpaused. Keep NFC enabled. Linux may request authorization once when the reader helper starts, including after a reboot. The app never stores a password.
+- With **Start at login** enabled, the app starts hidden after desktop sign-in if at least one workflow is enabled and listening is unpaused. Keep NFC enabled. Without the optional reader service, Linux may request authorization each time the reader starts, including after a reboot. The app never stores a password.
 - If the reader is offline, check that NFC is on, close Laptop NFC Switch and any old test window, then select **Retry**. If a card was on the reader at startup, lift it and wait before tapping.
 - The runner checks for an active, unlocked session before each action using logind and the desktop screensaver service. If it cannot confirm this, it blocks execution. Unlock and tap again.
 
@@ -50,8 +68,9 @@ Actions are submitted in order. Apps can finish opening in a different order. An
 | `app.py` | Tk dashboard, single-instance window, reader events and background execution |
 | `editor.py` | Two-tap enrollment, application picker and ordered action editor |
 | `workflows.py` | Validation, SQLite storage, pairing and repeated-tap filtering |
+| `reader_setup.py` | Optional systemd socket and reader installation |
 | `desktop.py` | Login and menu entries, session checks, GIO launches and notifications |
-| `nfc_launcher.py`, `nfc_monitor.py` | Check the helper digest, launch a sealed copy through pkexec and receive Linux NFC events |
+| `nfc_launcher.py`, `nfc_monitor.py` | Connect to the installed reader or launch a sealed copy through pkexec, then receive Linux NFC events |
 
 The helper waits for kernel events when idle. While a card is present it checks for removal, allowing two seconds of silence on readers that omit removal events. The app filters repeated detections and brief dropouts. A different card can be recognized immediately. Known random, non-unique, ambiguous or missing identifiers cannot be paired.
 

@@ -18,7 +18,7 @@ class WindowTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name)
-        self.monitor = self.enterContext(patch("app.PkexecTagMonitor"))
+        self.monitor = self.enterContext(patch("app.TagMonitor"))
         self.enterContext(patch("app.radio_issue", return_value=""))
         self.enterContext(patch("desktop.installed_apps", return_value={"test.desktop": "Test"}))
         self.actions = self.enterContext(patch("desktop.dispatch"))

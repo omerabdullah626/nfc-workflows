@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import threading
 
@@ -13,6 +14,14 @@ from nfc_monitor import _EVENTS
 
 _SOURCE = Path(__file__).resolve().with_name("nfc_monitor.py")
 _PKEXEC = ["/usr/bin/pkexec", "--disable-internal-agent"]
+
+
+_SOCKET = Path("/run/nfc-workflows.sock")
+_UNIT = Path("/etc/systemd/system/nfc-workflows.socket")
+
+
+def service_installed():
+    return _UNIT.exists() or _SOCKET.exists()
 
 
 @contextmanager
@@ -35,8 +44,8 @@ def _sealed_helper(source):
         yield snapshot
 
 
-class PkexecTagMonitor:
-    """Launch the sealed monitor with a single polkit authorization."""
+class TagMonitor:
+    """Prefer the installed reader, using polkit only on systems without it."""
 
     def __init__(self, on_event, on_error, *, key, device_name="nfc0"):
         if not isinstance(key, bytes) or len(key) != 32:
@@ -49,6 +58,7 @@ class PkexecTagMonitor:
         self._stopped = threading.Event()
         self._thread = None
         self._process = None
+        self._connection = None
         self._lock = threading.Lock()
 
     def start(self):
@@ -60,6 +70,11 @@ class PkexecTagMonitor:
     def stop(self):
         with self._lock:
             self._stopped.set()
+            if self._connection is not None:
+                try:
+                    self._connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
             if self._process is not None:
                 try:
                     self._process.stdin.close()
@@ -71,11 +86,37 @@ class PkexecTagMonitor:
 
     def _run(self):
         try:
-            message = self._authorize()
+            if service_installed():
+                message = self._connect()
+            else:
+                message = self._authorize()
         except (OSError, UnicodeError, ImportError):
             message = "Cannot verify or launch NFC helper. Check file permissions and pkexec."
         if message and not self._stopped.is_set():
             self._error(message)
+
+    def _connect(self):
+        # The system manager owns the listening socket in /run. Never fall back
+        # to an unexpected authorization dialog if a configured service fails.
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                with self._lock:
+                    if self._stopped.is_set():
+                        return
+                    self._connection = client
+                client.settimeout(3)
+                client.connect(str(_SOCKET))
+                client.sendall(self._key)
+                client.settimeout(None)
+                with client.makefile("rb") as stream:
+                    return self._events(stream) or "Reader service stopped. Click Retry."
+        except PermissionError:
+            return "Reader service is assigned to another account. Check reader setup."
+        except OSError:
+            return "Reader service unavailable. Check nfc-workflows.socket and click Retry."
+        finally:
+            with self._lock:
+                self._connection = None
 
     def _authorize(self):
         source = _SOURCE.read_bytes()
@@ -98,12 +139,11 @@ class PkexecTagMonitor:
                 pass  # Reap the failed launch below to report its polkit status.
         self._read()
 
-    def _read(self):
-        process = self._process
+    def _events(self, stream):
         message = None
         try:
             while not self._stopped.is_set():
-                line = process.stdout.readline(128)
+                line = stream.readline(128)
                 if not line or self._stopped.is_set():
                     break
                 event = _EVENTS.get(line)
@@ -117,6 +157,12 @@ class PkexecTagMonitor:
                 self._emit(event, {})
         except (OSError, ValueError, RecursionError):
             message = "Lost connection to the NFC monitor."
+        return message
+
+    def _read(self):
+        process = self._process
+        try:
+            message = self._events(process.stdout)
         finally:
             try:
                 process.stdin.close()

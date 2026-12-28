@@ -555,6 +555,7 @@ class HelperTests(unittest.TestCase):
                    "-I", "-S", "/proc/self/fd/2", "--monitor"]
 
     def setUp(self):
+        self.enterContext(patch("nfc_launcher.service_installed", return_value=False))
         self.reviewed = Path(nfc_monitor.__file__).read_bytes()
         self.launch = self.enterContext(patch("subprocess.Popen"))
         self.proc = self.launch.return_value
@@ -563,7 +564,7 @@ class HelperTests(unittest.TestCase):
         self.proc.wait.return_value = 127
         self.events = []
         self.errors = queue.Queue()
-        self.monitor = nfc_launcher.PkexecTagMonitor(
+        self.monitor = nfc_launcher.TagMonitor(
             lambda event, info: self.events.append((event, info)), self.errors.put, key=bytes(32))
         self.addCleanup(self.monitor.stop)
 

@@ -16,7 +16,7 @@ from tkinter import font, messagebox, ttk
 
 import desktop
 from editor import Editor
-from nfc_launcher import PkexecTagMonitor
+from nfc_launcher import TagMonitor
 from workflows import KINDS, UNSUPPORTED, Store, TapGate, is_card
 
 
@@ -184,7 +184,7 @@ class Window(tk.Tk):
             self.login.set(desktop.login_entry().exists())
             messagebox.showerror("Login setting", str(exc), parent=self)
             return
-        self.info.set("Saved workflows start at sign-in after reader authorization."
+        self.info.set("Saved workflows start at sign-in."
                       if self.login.get() else "Start NFC Workflows manually after sign-in.")
 
     def hide(self):
@@ -378,7 +378,7 @@ class Window(tk.Tk):
         self.reader_state("Starting reader…", BLUE)
         self.generation += 1
         generation = self.generation
-        self.monitor = PkexecTagMonitor(
+        self.monitor = TagMonitor(
             lambda event, info: self.post(event, info, generation),
             lambda error: self.post("error", error, generation), key=self.store.key)
         self.monitor.start()
