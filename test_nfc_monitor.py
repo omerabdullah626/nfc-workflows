@@ -218,10 +218,33 @@ class MonitorTests(unittest.TestCase):
         self.sock.dump = lambda seq: [message(8, target, seq, flags=2), done(seq)]
         self.monitor.start()
         self.assertEqual(self.events.get(timeout=1), ("ready", {}))
-        label = nfc_monitor.session_label({7: b"\x04abcdef"}, reader.key)
+        label = nfc_monitor.card_label({7: b"\x04abcdef"}, reader.key)
         self.assertEqual(self.events.get(timeout=1), ("sample", label))
         self.assertTrue(self.sock.third_started.wait(1))
         self.assertTrue(self.events.empty())
+
+    def test_different_card_without_loss_gets_its_own_event(self):
+        reader = self.monitor.reader = nfc_monitor._Reader(key=bytes(32))
+        self.sock.start_events = [found(), found()]
+        values = iter([b"\x04abc", b"\x04xyz"])
+        def dump(seq):
+            target = number(4, 99) + number(3, 4) + attr(7, next(values))
+            return [message(8, target, seq, flags=2), done(seq)]
+        self.sock.dump = dump
+        self.monitor.start()
+        self.assertEqual(self.events.get(timeout=1), ("ready", {}))
+        for uid in (b"\x04abc", b"\x04xyz"):
+            label = nfc_monitor.card_label({7: uid}, reader.key)
+            self.assertEqual(self.events.get(timeout=1), ("sample", label))
+
+    def test_multiple_targets_are_not_selected_for_actions(self):
+        self.monitor.reader = nfc_monitor._Reader()
+        self.sock.start_events = [found()]
+        self.sock.dump = lambda seq: [message(8, TARGET, seq, flags=2),
+                                      message(8, TARGET, seq, flags=2), done(seq)]
+        self.monitor.start()
+        self.assertEqual(self.events.get(timeout=1), ("ready", {}))
+        self.assertEqual(self.events.get(timeout=1), ("sample", "ambiguous"))
 
     def test_matching_removal_rearms_immediately(self):
         self.sock.start_events = [found()]
@@ -485,6 +508,19 @@ class ControlTests(unittest.TestCase):
 
 
 class HelperTests(unittest.TestCase):
+    def input_key(self, data=bytes(32)):
+        stream = self.enterContext(patch("sys.stdin"))
+        stream.buffer = io.BytesIO(data)
+        stream.fileno.return_value = 0
+        return stream
+
+    @patch("nfc_monitor.NfcTagMonitor")
+    def test_short_key_never_starts(self, monitor):
+        self.input_key(b"partial")
+        nfc_monitor.run_helper()
+        monitor.assert_not_called()
+
+
     @patch("nfc_monitor.NfcTagMonitor")
     def test_helper_only_emits_presence_and_sanitized_error(self, monitor):
         def start():
@@ -493,6 +529,7 @@ class HelperTests(unittest.TestCase):
             event("lost", {"data": "secret"})
             error("secret")
 
+        self.input_key()
         monitor.return_value.run.side_effect = start
         with patch("select.select", return_value=([], [], [])), patch("sys.stdout", io.StringIO()) as out:
             nfc_monitor.run_helper()
@@ -502,13 +539,17 @@ class HelperTests(unittest.TestCase):
 
     @patch("nfc_monitor.NfcTagMonitor")
     def test_control_pipe_closed_before_or_after_auth(self, monitor):
+        self.input_key()
         eof = ([object()], [], [])
         with patch("select.select", return_value=eof):
             nfc_monitor.run_helper()
         monitor.return_value.run.assert_not_called()
-        with patch("select.select", side_effect=[([], [], []), eof]):
+        self.input_key(b"k"*32)
+        with patch("select.select", return_value=([], [], [])):
             nfc_monitor.run_helper()
         monitor.return_value.run.assert_called_once()
+
+        self.assertEqual(monitor.return_value.reader.key, b"k"*32)
 
     run_command = ["/usr/bin/pkexec", "--disable-internal-agent", "/usr/bin/python3",
                    "-I", "-S", "/proc/self/fd/2", "--monitor"]
@@ -523,7 +564,7 @@ class HelperTests(unittest.TestCase):
         self.events = []
         self.errors = queue.Queue()
         self.monitor = nfc_launcher.PkexecTagMonitor(
-            lambda event, info: self.events.append((event, info)), self.errors.put)
+            lambda event, info: self.events.append((event, info)), self.errors.put, key=bytes(32))
         self.addCleanup(self.monitor.stop)
 
     def test_stream_and_command(self):

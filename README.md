@@ -2,41 +2,69 @@
 
 # NFC Workflows
 
-Can the transit card or phone you already carry act as a shortcut on your laptop? This Linux experiment checks whether the built-in reader sees a repeatable identifier across five separate presentations. It does not run workflows yet.
+Tap a card you already carry to run a saved series of desktop actions on Linux. Assign a different workflow to each compatible card. The laptop remembers the assignments across restarts. Nothing is written to the cards.
 
-Derived from [Laptop NFC Switch](https://github.com/omerabdullah626/laptop-nfc-switch/tree/e4af852). The project reuses the Linux monitor, sealed helper launcher and icon. The original app remains the place to control the radio or read public tag content.
-
-## Run the experiment
-
-Use a Linux desktop with Python 3.11+, Tkinter, a working kernel NFC device named `nfc0`, `pkexec`, procfs, memfd sealing and a graphical polkit agent. No pip packages are needed.
-
-1. Enable the NFC radio and close other NFC apps, including Laptop NFC Switch. Keep cards and phones away from the reader.
-2. Run `python3 app.py` as your normal user. Approve the expected system prompt for the helper.
-3. Present one transit card. Lift it completely and wait for the next prompt. Repeat until the counter reaches five.
-4. Select **Test phone**. Remove any cards from the phone case. Unlock Android, enable NFC and repeat with the phone alone. If the phone is never detected, choose **Finish early**. No payment or wallet approval is needed.
-5. Select **Finish** to release the reader. Only the two summary lines are useful for feedback. Close the window to discard them.
-
-## Interpret results
-
-| Result | Meaning |
+| Card | Example workflow |
 | --- | --- |
-| Consistent in this test | Five observed identifiers matched in this session. This is a candidate for a low-risk shortcut. |
-| Changing | Multiple identifiers appeared. Do not bind this item by ID. |
-| Random ID reported / non-unique ID format | The identifier format is unsuitable for reliable selection. |
-| No supported public ID | This prototype found neither a usable NFCID1 nor an ISO 15693 UID. |
-| Multiple targets | Separate the items and restart the test. |
-| No taps recorded | The reader did not report a presentation. This is different from an ID that changes. |
-| Shared ID warning | The two groups overlapped. Do not assign different actions to them. |
+| Metro card | Open your editor, project folder and issue tracker |
+| Library card | Open your reading folder and course website, then show a reminder |
 
-A detection counter relies on removal events or a two-second gap in detections. If it advances while the item is held still, discard the result. Five matches do not establish long-term stability, global uniqueness or proof of ownership.
+A card needs a repeatable public identifier. Two cards that report the same identifier cannot be told apart. Phones and Android emulation are outside the scope of this release.
 
-Android card emulation can present a fresh UID on every tap. A future phone integration could use an explicit opt-in companion app instead of attempting to identify a rotating UID. See [Android HCE](https://developer.android.com/develop/connectivity/nfc/hce) and [NXP's UID handling guide](https://www.nxp.com/docs/en/application-note/AN10927.pdf).
+## Install on Ubuntu
 
-## Privacy and architecture
+Use a Linux desktop with a working kernel NFC reader named `nfc0`, Python 3.11 or later, Tk, PyGObject with GIO, and a graphical polkit agent. The reader helper needs Linux procfs and memfd sealing. The desktop integration targets GNOME with systemd-logind. No pip environment is required.
 
-- The privileged helper uses Linux NFC discovery metadata and activates and releases each target. It sends no card-file commands, writes nothing to cards and does not attempt authentication.
-- The helper compares IDs using a fresh random key per process. Only opaque session labels and diagnostic states reach the UI. There is no persistent enrollment, identifier log, analytics or network connection.
-- Closing the window closes the control pipe. The helper stops discovery and releases controller power if it acquired it.
-- The launcher verifies the helper against `nfc_monitor.sha256` and runs a sealed copy via `pkexec`. Trust the checkout before authorizing it. The local checksum cannot establish who authored a checkout.
+```sh
+sudo apt install git python3-tk python3-gi gir1.2-glib-2.0 libnotify-bin pkexec
+git clone https://github.com/omerabdullah626/nfc-workflows.git
+cd nfc-workflows
+/usr/bin/python3 app.py --install
+/usr/bin/python3 app.py
+```
 
-Run `python3 -B -m unittest discover -v` for simulated hardware, protocol and GUI tests. The GUI test needs a display. After intentionally editing and reviewing the standalone helper, regenerate its checksum with `sha256sum nfc_monitor.py | cut -d ' ' -f1 > nfc_monitor.sha256`.
+Run the app as your normal user. Installation creates a menu shortcut and enables **Start at login** for this account. Both entries point to this checkout. If you move it, rerun the install command there.
+
+## Pair and use a card
+
+1. Enable NFC, quit other reader apps and keep cards away from the reader.
+2. Choose **Pair first card** or **Add card**. Approve the system reader prompt if requested.
+3. Present one card, lift it completely and wait for the second tap prompt. Tap the same card again. The earlier five-tap experiment discarded its results, so pair even a card you tested before.
+4. Name the workflow. Add up to 20 actions using installed applications, local folders, HTTPS websites and desktop notifications. Arrange them in the desired order and choose **Save workflow**.
+5. Lift the card, wait about three seconds and tap again. **Run now** tests the actions without a tap. Repeat the setup for each additional card.
+
+Actions are submitted in order. Apps can finish opening in a different order. An error stops the remaining steps. A tap while the editor is open or another workflow is running cannot queue a second run. Use **Edit** to change actions or replace a card. Saving commits the change. Cancel keeps the original assignment.
+
+## Background operation and restarts
+
+- **Hide** on the dashboard keeps listening. Open **NFC Workflows** from Applications to bring the same window back. **Quit** or closing the window stops the reader for this session.
+- **Pause** persists across restarts. **Disable** affects just the selected workflow.
+- With **Start at login** enabled, the app starts hidden after desktop sign-in if at least one workflow is enabled and listening is unpaused. Keep NFC enabled. Linux may request authorization once when the reader helper starts, including after a reboot. The app never stores a password.
+- If the reader is offline, check that NFC is on, close Laptop NFC Switch and any old test window, then select **Retry**. If a card was on the reader at startup, lift it and wait before tapping.
+- The runner checks for an active, unlocked session before each action using logind and the desktop screensaver service. If it cannot confirm this, it blocks execution. Unlock and tap again.
+
+## How it works
+
+| File | Responsibility |
+| --- | --- |
+| `app.py` | Tk dashboard, single-instance window, reader events and background execution |
+| `editor.py` | Two-tap enrollment, application picker and ordered action editor |
+| `workflows.py` | Validation, SQLite storage, pairing and repeated-tap filtering |
+| `desktop.py` | Login and menu entries, session checks, GIO launches and notifications |
+| `nfc_launcher.py`, `nfc_monitor.py` | Check the helper digest, launch a sealed copy through pkexec and receive Linux NFC events |
+
+The helper waits for kernel events when idle. While a card is present it checks for removal, allowing two seconds of silence on readers that omit removal events. The app filters repeated detections and brief dropouts. A different card can be recognized immediately. Known random, non-unique, ambiguous or missing identifiers cannot be paired.
+
+The helper turns an NFCID1 or ISO 15693 UID into a keyed comparison value. The app saves that value, its local comparison key, settings and workflow definitions in `~/.local/share/nfc-workflows/workflows.sqlite3` (under `$XDG_DATA_HOME` if configured). The database is private to the user and unencrypted. Keep secrets out of URLs and notification text. Back up the entire database with the app closed to preserve assignments.
+
+Raw identifiers are never saved. No card files are read and no commands come from the card. Only the reader helper runs with elevated privileges. **Use cards for low-risk shortcuts only.** Identifiers may be copied, shared or change over time. They cannot prove who is holding a card.
+
+## Verify a change
+
+```sh
+/usr/bin/python3 -B -m unittest discover -v
+```
+
+Tests use simulated reader events and temporary databases. GUI tests require a display and skip when unavailable. For a hardware check, give two cards different notifications, hold each in place to check for repeats, then restart and sign in. Authorize the reader if prompted and verify both cards again before opening the dashboard.
+
+Derived from [Laptop NFC Switch](https://github.com/omerabdullah626/laptop-nfc-switch/tree/e4af852), reusing its Linux reader, sealed launcher and icon. Radio controls remain in that separate project.

@@ -1,156 +1,536 @@
-"""Guided, identity-only NFC experiment. No persistent identifiers or actions."""
+"""NFC Workflows for Linux. Tk owns the UI, database and tap state."""
 
+import argparse
+from dataclasses import replace
+from datetime import datetime
+import errno
+import os
 from pathlib import Path
 import queue
 import socket
+import sqlite3
+import threading
+import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font, messagebox, ttk
 
+import desktop
+from editor import Editor
 from nfc_launcher import PkexecTagMonitor
+from workflows import KINDS, UNSUPPORTED, Store, TapGate, is_card
 
 
-ITEMS = ("Transit card", "Android phone")
-COUNT = 5
-UNUSABLE = {
-    "ambiguous": "Multiple targets • try one at a time",
-    "random": "Random ID reported",
-    "nonunique": "Non-unique ID format",
-    "missing": "No supported public ID",
-}
+BG = "#f5f7fa"
+INK = "#142437"
+BLUE = "#145aca"
+MUTED = "#52647b"
+GREEN = "#087354"
+AMBER = "#94521b"
 
 
-def summary(samples):
-    if not samples:
-        return "No taps recorded"
-    for reason, description in UNUSABLE.items():
-        if reason in samples:
-            return description
-    distinct = len(set(samples))
-    if distinct > 1:
-        return f"Changing • {distinct} different IDs"
-    return "Consistent in this test" if len(samples) == COUNT else "Same so far"
+def now():
+    # Include time spent asleep so old events cannot run on resume.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def overlap(groups):
-    a, b = groups
-    return bool(set(a).intersection(b).difference(UNUSABLE))
+def instance_socket():
+    """A second menu launch raises the existing window without a second helper."""
+    address = f"\0nfc-workflows-{os.getuid()}"
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(address)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        with sock:
+            sock.settimeout(1)
+            sock.connect(address)
+        return None
+    sock.listen(4)
+    sock.setblocking(False)
+    return sock
 
 
-class Experiment:
-    def __init__(self):
-        self.samples = [[], []]
-        self.item = 0
-        self.present = False
-
-    def observe(self, label):
-        if self.present:
-            return
-        self.present = True
-        samples = self.samples[self.item]
-        if len(samples) < COUNT:
-            samples.append(label)
+def radio_issue():
+    for path in Path("/sys/class/rfkill").glob("rfkill*"):
+        try:
+            if (path / "name").read_text().strip() != "nfc0":
+                continue
+            if (path / "hard").read_text().strip() == "1":
+                return "NFC is hardware blocked. Check the hardware switch, then retry."
+            if (path / "soft").read_text().strip() == "1":
+                return "Turn on NFC in Laptop NFC Switch, quit that app, then click Retry."
+        except OSError:
+            continue
+    return ""
 
 
 class Window(tk.Tk):
-    def __init__(self):
+    def __init__(self, store, instance=None, login=False):
         super().__init__(className="nfc-workflows")
-        self.title("NFC Workflows • Identity test")
-        self.minsize(580, 340)
-        self.logo = tk.PhotoImage(file=str(Path(__file__).parent / "assets/nfc-signal-header.png"))
-        self.iconphoto(True, self.logo)
-        self.test = Experiment()
+        self.withdraw()
+        self.title("NFC Workflows")
+        self.store = store
+        self.workflows = store.all()
+        self.paused = store.paused
+        self.gate = TapGate()
+        self.monitor = None
+        self.generation = 0
         self.ready = False
+        self.arm_job = self.lift_job = None
+        self.confirming = False
+        self.busy = False
+        self.editor = None
+        self.cancel = threading.Event()
+        self.instance = instance
         self.events = queue.SimpleQueue()
         self.source, self.signal = socket.socketpair()
         self.signal.setblocking(False)
         self.tk.createfilehandler(self.source, tk.READABLE, self.receive)
+        if instance is not None:
+            self.tk.createfilehandler(instance, tk.READABLE, self.reopen)
         self.protocol("WM_DELETE_WINDOW", self.close)
-        frame = ttk.Frame(self, padding=24)
-        frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Can your everyday items trigger a workflow?", wraplength=500,
-                  font=("Sans", 14, "bold")).pack(anchor="w")
-        ttk.Label(frame, text="Compare five separate taps. Keep other NFC items away.", wraplength=500).pack(
-            anchor="w", pady=(4, 20))
-        self.rows = []
-        for name in ITEMS:
-            row = ttk.Frame(frame, padding=(0, 7))
-            row.pack(fill="x")
-            ttk.Label(row, text=name, width=16).pack(side="left")
-            result = ttk.Label(row, wraplength=345)
-            result.pack(side="left")
-            self.rows.append(result)
-        self.prompt = ttk.Label(frame, wraplength=480, justify="left",
-                                font=("Sans", 11, "bold"), foreground="#1658a5")
-        self.prompt.pack(fill="x", pady=(18, 12))
-        self.next = ttk.Button(frame, command=self.advance)
-        self.next.pack(anchor="w")
-        ttk.Label(frame, text="No card files read. No IDs saved. No workflows run.", wraplength=500).pack(
-            anchor="w", pady=(18, 0))
-        self.monitor = PkexecTagMonitor(self.post, lambda message: self.post("error", message))
-        self.render()
-        self.monitor.start()
+        self.bind("<Control-n>", lambda _: self.edit())
+        self.bind("<Escape>", lambda _: self.dashboard() if self.editor else None)
+        self.font = ("Ubuntu", 10)
+        self.scale = max(1, min(2.4, font.Font(font=self.font).metrics("linespace") / 17))
+        width = min(self.px(760), self.winfo_screenwidth() - 42)
+        height = min(self.px(615), self.winfo_screenheight() - 90)
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(self.px(675), width), min(self.px(555), height))
+        self.configure(bg=BG)
+        self.option_add("*Font", self.font)
+        self.styles()
+        self.icon = tk.PhotoImage(file=str(desktop.ICON))
+        self.iconphoto(True, self.icon)
+        self.logo = tk.PhotoImage(file=str(desktop.BASE / "assets/nfc-signal-header.png"))
+        if self.scale < 1.5:
+            self.logo = self.logo.subsample(2)
+        self.status = tk.StringVar()
+        self.info = tk.StringVar(value="Assignments are saved on this computer.")
+        self.login = tk.BooleanVar(value=desktop.login_entry().exists())
+        self.layout()
+        self.dashboard()
+        if not login:
+            self.deiconify()
+        if any(w.enabled for w in self.workflows.values()) and not self.paused:
+            self.start_monitor()
+        else:
+            self.reader_state("Paused" if self.paused else "Ready to pair", MUTED)
 
-    def post(self, event, info):
-        self.events.put((event, info))
+    def px(self, value):
+        return round(self.scale * value)
+
+    def styles(self):
+        s = ttk.Style(self)
+        s.theme_use("clam")
+        s.configure(".", font=self.font, background=BG, foreground=INK)
+        s.configure("Bold.TLabel", font=("Ubuntu", 10, "bold"))
+        s.configure("Title.TLabel", font=("Ubuntu", 15, "bold"))
+        s.configure("Brand.TLabel", font=("Ubuntu", 13, "bold"))
+        s.configure("Muted.TLabel", foreground=MUTED)
+        s.configure("Band.TFrame", background="#e7effc")
+        s.configure("Band.TLabel", foreground="#164281", background="#e7effc")
+        s.configure("TButton", padding=(self.px(9), self.px(6)), width=0,
+                    background="white", bordercolor="#d4ddea", relief="flat")
+        s.map("TButton", background=[("active", "#e9eff7")],
+              foreground=[("disabled", "#8b9bad")])
+        s.configure("Primary.TButton", background=BLUE, foreground="white",
+                    bordercolor=BLUE, font=("Ubuntu", 10, "bold"))
+        s.map("Primary.TButton", background=[("disabled", "#90addb"), ("active", "#0b469d")],
+              foreground=[("disabled", "#ffffff")])
+        s.configure("TEntry", padding=self.px(5))
+        s.configure("Treeview", background="white", fieldbackground="white",
+                    rowheight=self.px(37), bordercolor="#d3dcea", font=self.font)
+        s.configure("Treeview.Heading", font=("Ubuntu", 9, "bold"),
+                    padding=(self.px(6), self.px(7)), foreground=MUTED, background="#edf1f6")
+        s.map("Treeview", background=[("selected", "#daeaff")],
+              foreground=[("selected", "#123e76")])
+
+    def layout(self):
+        main = ttk.Frame(self, padding=self.px(18))
+        main.pack(fill="both", expand=True)
+        top = ttk.Frame(main)
+        top.pack(fill="x")
+        ttk.Label(top, image=self.logo).pack(side="left")
+        ttk.Label(top, text="NFC Workflows", style="Brand.TLabel").pack(side="left", padx=10)
+        self.retry = ttk.Button(top, text="Retry", command=self.start_monitor)
+        self.chip = ttk.Label(top, textvariable=self.status, style="Bold.TLabel")
+        self.chip.pack(side="right", padx=8)
+        ttk.Separator(main).pack(fill="x", pady=self.px(12))
+
+        bottom = ttk.Frame(main)
+        bottom.pack(side="bottom", fill="x")
+        ttk.Checkbutton(bottom, variable=self.login, text="Start at login",
+                        command=self.toggle_login).pack(side="left")
+        ttk.Button(bottom, text="Quit", command=self.close).pack(side="right")
+        ttk.Button(bottom, text="Hide", command=self.hide).pack(side="right", padx=(0, 6))
+        self.pause_button = ttk.Button(bottom, command=self.toggle_pause)
+        self.pause_button.pack(side="right", padx=(0, 6))
+        ttk.Separator(main).pack(side="bottom", fill="x", pady=self.px(10))
+        ttk.Label(main, textvariable=self.info, style="Muted.TLabel",
+                  wraplength=self.px(610), justify="left").pack(side="bottom", anchor="w", pady=(8, 0))
+        self.body = ttk.Frame(main)
+        self.body.pack(fill="both", expand=True)
+
+    def reader_state(self, text, color):
+        self.status.set("●  " + text)
+        self.chip.configure(foreground=color)
+
+    def toggle_login(self):
+        try:
+            desktop.set_login(self.login.get())
+        except (OSError, ValueError) as exc:
+            self.login.set(desktop.login_entry().exists())
+            messagebox.showerror("Login setting", str(exc), parent=self)
+            return
+        self.info.set("Saved workflows start at sign-in after reader authorization."
+                      if self.login.get() else "Start NFC Workflows manually after sign-in.")
+
+    def hide(self):
+        if self.editor:
+            self.iconify()
+        else:
+            self.withdraw()
+
+    def reopen(self, *_):
+        try:
+            conn, _ = self.instance.accept()
+        except BlockingIOError:
+            return
+        conn.close()
+        self.show()
+
+    def show(self):
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def selected(self):
+        rows = self.table.selection()
+        return self.workflows.get(rows[0]) if rows else None
+
+    def dashboard(self, select=None):
+        self.ignore_before = now()
+        for widget in self.body.winfo_children():
+            widget.destroy()
+        if self.editor and not self.retry.winfo_manager():
+            self.info.set("Tap a paired card to run it." if self.workflows else "Choose Add card to get started.")
+        self.editor = None
+        self.pause_button.configure(text="Resume" if self.paused else "Pause",
+                                    state="normal" if self.workflows else "disabled")
+        head = ttk.Frame(self.body)
+        head.pack(fill="x", pady=(0, self.px(10)))
+        ttk.Label(head, text="Card workflows", style="Title.TLabel").pack(side="left")
+        if not self.workflows:
+            box = ttk.Frame(self.body, style="Band.TFrame", padding=18)
+            box.pack(fill="both", expand=True)
+            center = ttk.Frame(box, style="Band.TFrame")
+            center.place(relx=0.5, rely=0.5, anchor="center")
+            ttk.Label(center, text="Make a card your shortcut", style="Band.TLabel",
+                      font=("Ubuntu", 15, "bold")).pack()
+            ttk.Label(center, text="Pair a card with two taps. Choose the apps, folders and\n"
+                                   "websites to open when you tap it again.",
+                      style="Band.TLabel", justify="center").pack(pady=self.px(12))
+            self.add = ttk.Button(center, text="Pair first card", style="Primary.TButton",
+                                  command=self.edit)
+            self.add.pack()
+            return
+
+        self.add = ttk.Button(head, text="+  Add card", style="Primary.TButton", command=self.edit)
+        self.add.pack(side="right")
+        listing = ttk.Frame(self.body)
+        listing.pack(fill="both", expand=True)
+        self.table = ttk.Treeview(listing, columns=("name", "steps", "status"),
+                                  show="headings", selectmode="browse", height=5)
+        for field, caption, width in (("name", "Workflow", 210), ("steps", "Actions", 290),
+                                      ("status", "Card", 95)):
+            self.table.heading(field, text=caption, anchor="w")
+            self.table.column(field, width=self.px(width), stretch=field != "status")
+        scroll = ttk.Scrollbar(listing, command=self.table.yview)
+        scroll.pack(side="right", fill="y")
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.pack(fill="both", expand=True)
+        for flow in self.workflows.values():
+            preview = " → ".join(KINDS[step.kind] for step in flow.steps[:3])
+            if len(flow.steps) > 3:
+                preview += f" +{len(flow.steps) - 3}"
+            self.table.insert("", "end", iid=flow.card,
+                              values=(flow.name, preview, "Enabled" if flow.enabled else "Disabled"))
+        actions = ttk.Frame(self.body)
+        actions.pack(fill="x", pady=(self.px(10), 0))
+        self.run_button = ttk.Button(actions, text="Run now", command=self.manual)
+        self.run_button.pack(side="left")
+        ttk.Button(actions, text="Edit", command=self.edit_selected).pack(side="left", padx=6)
+        self.enable = ttk.Button(actions, command=self.toggle_enabled)
+        self.enable.pack(side="left")
+        ttk.Button(actions, text="Delete", command=self.delete).pack(side="right")
+        self.table.bind("<<TreeviewSelect>>", self.update_selection)
+        self.table.bind("<Double-1>", lambda _: self.edit_selected())
+        self.table.bind("<Return>", lambda _: self.edit_selected())
+        card = select if select in self.workflows else next(iter(self.workflows))
+        self.table.selection_set(card)
+        self.table.see(card)
+        self.update_selection()
+
+    def update_selection(self, *_):
+        if self.editor or not self.workflows:
+            return
+        workflow = self.selected()
+        if workflow:
+            self.enable.configure(text="Disable" if workflow.enabled else "Enable")
+            self.run_button.configure(state="normal" if workflow.enabled and not self.busy
+                                      and not self.paused else "disabled")
+
+    def edit_selected(self):
+        if self.selected():
+            self.edit(self.selected())
+
+    def edit(self, workflow=None):
+        if self.editor or self.busy:
+            return
+        self.ignore_before = now()
+        for widget in self.body.winfo_children():
+            widget.destroy()
+        self.pause_button.configure(state="disabled")
+        self.editor = Editor(self, workflow)
+        self.editor.pack(fill="both", expand=True)
+        if self.retry.winfo_manager() and not self.editor.card:
+            self.editor.prompt.configure(text="Reader offline. Click Retry to continue.")
+        elif not self.retry.winfo_manager():
+            self.info.set("Taps cannot launch actions while this editor is open.")
+
+    def save(self, workflow, original):
+        try:
+            self.store.save(workflow, original=original.card if original else None)
+        except (ValueError, sqlite3.Error) as exc:
+            messagebox.showerror("Cannot save workflow", str(exc), parent=self)
+            return
+        self.workflows = self.store.all()
+        self.dashboard(workflow.card)
+        self.info.set(f"Saved “{workflow.name}”. Lift the card before tapping again."
+                      if workflow.enabled else f"Disabled “{workflow.name}”.")
+        if self.paused:
+            self.info.set("Saved. Resume workflows to enable tap actions.")
+        elif workflow.enabled and not self.monitor and not self.retry.winfo_manager():
+            self.start_monitor()
+
+    def toggle_enabled(self):
+        workflow = self.selected()
+        if workflow and not self.busy:
+            self.save(replace(workflow, enabled=not workflow.enabled), workflow)
+
+    def delete(self):
+        workflow = self.selected()
+        if self.busy or not workflow:
+            return
+        self.confirming = True
+        try:
+            confirmed = messagebox.askyesno(
+                "Remove assignment", f'Delete “{workflow.name}” and unlink its card?',
+                parent=self, default="no")
+        finally:
+            self.confirming = False
+            self.ignore_before = now()
+        if confirmed:
+            self.store.remove(workflow.card)
+            self.workflows = self.store.all()
+            if not self.workflows:
+                self.stop_monitor()
+                self.store.set_paused(False)
+                self.paused = False
+                self.reader_state("Ready to pair", MUTED)
+            self.dashboard()
+            self.info.set("Workflow deleted. Nothing was changed on the card.")
+
+    def toggle_pause(self):
+        self.store.set_paused(not self.paused)
+        self.paused = self.store.paused
+        self.ignore_before = now()
+        if self.paused:
+            self.cancel.set()
+            self.reader_state("Paused", AMBER)
+            self.info.set("All workflows paused. Taps will be ignored.")
+        else:
+            self.info.set("Resumed. Lift any card already on the reader before tapping.")
+            if self.ready:
+                self.reader_state("Listening", GREEN)
+            else:
+                self.start_monitor()
+        self.pause_button.configure(text="Resume" if self.paused else "Pause")
+        self.update_selection()
+
+    def post(self, kind, value, generation=None):
+        self.events.put((kind, value, generation, now()))
         try:
             self.signal.send(b"x")
         except OSError:
-            pass  # Already signalled or the window closed.
+            pass  # Tk was already signalled or the window closed.
 
-    def receive(self, _fd, _mask):
+    def start_monitor(self):
+        if self.monitor:
+            return
+        self.retry.pack_forget()
+        issue = radio_issue()
+        if issue:
+            self.reader_error(issue)
+            return
+        self.reader_state("Starting reader…", BLUE)
+        self.generation += 1
+        generation = self.generation
+        self.monitor = PkexecTagMonitor(
+            lambda event, info: self.post(event, info, generation),
+            lambda error: self.post("error", error, generation), key=self.store.key)
+        self.monitor.start()
+
+    def stop_monitor(self):
+        self.generation += 1
+        for job in (self.arm_job, self.lift_job):
+            if job is not None:
+                self.after_cancel(job)
+        self.arm_job = self.lift_job = None
+        self.ready = False
+        self.gate = TapGate()
+        if self.monitor:
+            self.monitor.stop()
+            self.monitor = None
+
+    def reader_error(self, message):
+        self.stop_monitor()
+        self.reader_state("Reader offline", AMBER)
+        self.retry.pack(side="right", before=self.chip)
+        self.info.set(message)
+        if self.editor and not self.editor.card:
+            self.editor.prompt.configure(text="Reader offline. Click Retry to continue.")
+        self.show()
+
+    def receive(self, *_):
         self.source.recv(4096)
         while not self.events.empty():
-            event, info = self.events.get_nowait()
-            if event == "error":
-                self.prompt.configure(text=info + " Check NFC is on and close other reader apps.")
-                self.next.configure(text="Close", command=self.close, state="normal")
-                return
-            if event == "ready":
-                self.ready = True
-            elif event == "sample":
-                self.test.observe(info)
+            event, value, generation, stamp = self.events.get_nowait()
+            if generation is not None and generation != self.generation:
+                continue
+            if event == "done":
+                self.busy = False
+                self.ignore_before = stamp
+                self.info.set(value)
+                self.update_selection()
+            elif event == "error":
+                self.reader_error(value)
+            elif event == "ready":
+                self.gate.ready(stamp)
+                self.reader_state("Checking reader…", BLUE)
+                if self.arm_job is not None:
+                    self.after_cancel(self.arm_job)
+                self.arm_job = self.after(1050, lambda g=generation: self.arm(g))
             elif event == "lost":
-                self.test.present = False
-            self.render()
+                self.gate.lost(stamp)
+                if self.editor:
+                    if self.lift_job is not None:
+                        self.after_cancel(self.lift_job)
+                    self.lift_job = self.after(680, self.confirm_release)
+            elif event == "sample":
+                self.on_card(value, stamp)
 
-    def render(self):
-        for row, group in zip(self.rows, self.test.samples):
-            row.configure(text=f"{len(group)} / {COUNT}     {summary(group)}")
-        index = self.test.item
-        count = len(self.test.samples[index])
-        if not self.ready:
-            message = "Waiting for reader authorization…"
-        elif self.test.present:
-            message = "Lift the item completely. Wait for the next prompt."
-        elif count == COUNT:
-            message = "Complete. Report the two summary lines." if index else "Card done. Continue to the phone."
+    def arm(self, generation):
+        if self.ready or generation != self.generation or not self.monitor:
+            return
+        self.ready = True
+        self.reader_state("Paused" if self.paused else "Listening", AMBER if self.paused else GREEN)
+        if self.editor:
+            self.info.set("Taps cannot launch actions while this editor is open.")
+            self.editor.help_pair()
+        elif self.gate.held:
+            self.info.set("Lift the card left on the reader, then tap again.")
         else:
-            note = " Unlock it and turn on NFC." if index else ""
-            message = f"Tap {ITEMS[index].lower()} • {count + 1} of {COUNT}.{note}"
-        if overlap(self.test.samples):
-            message += " Both items shared an ID. Do not use them as separate triggers."
-        self.prompt.configure(text=message)
-        action = ("Finish" if index else "Test phone") if count == COUNT else (
-            "Finish early" if index else "Skip to phone")
-        self.next.configure(text=action, state="normal" if self.ready and not self.test.present else "disabled")
+            self.info.set("Tap a paired card to run it. Hide keeps the reader active.")
 
-    def advance(self):
-        if self.test.item:
-            self.monitor.stop()
-            self.prompt.configure(text="Reader stopped. Report the summaries above." +
-                                  (" The two items shared an ID." if overlap(self.test.samples) else ""))
-            self.next.configure(text="Close", command=self.close)
+    def confirm_release(self):
+        if self.editor and self.gate.held is None:
+            self.editor.lift()
+
+    def on_card(self, label, stamp):
+        if not self.gate.present(label, stamp):
+            if self.editor and not self.editor.card:
+                self.editor.prompt.configure(text="Lift the card. Wait before tapping again.")
+            return
+        if not self.ready or self.confirming or stamp < self.ignore_before or now() - stamp > 2:
+            return
+        if self.editor:
+            self.editor.tap(label)
+            return
+        if self.paused:
+            return
+        if not is_card(label):
+            self.info.set(UNSUPPORTED.get(label, "Unsupported card."))
+        elif label not in self.workflows:
+            self.info.set("Unassigned card. Choose Add card to pair it.")
         else:
-            self.test.item = 1
-            self.render()
+            self.run(self.workflows[label])
+
+    def manual(self):
+        if self.selected():
+            self.run(self.selected())
+
+    def run(self, workflow):
+        if self.busy:
+            self.info.set("Another workflow is running. Lift the card and tap again.")
+            return
+        if self.paused or self.editor or not workflow.enabled:
+            self.info.set("This workflow is paused or disabled.")
+            return
+        self.busy = True
+        self.update_selection()
+        self.info.set(f"Running “{workflow.name}”…")
+        self.cancel = threading.Event()
+        cancel = self.cancel
+
+        def worker():
+            try:
+                result = desktop.execute(workflow, cancel)
+            except Exception:
+                result = "Could not run. Check the desktop session and saved actions."
+            self.post("done", f"{datetime.now():%H:%M:%S}   ·   {workflow.name}   ·   {result}")
+
+        threading.Thread(target=worker, daemon=True, name="Workflow runner").start()
 
     def close(self):
-        self.monitor.stop()
+        self.cancel.set()
+        self.stop_monitor()
+        if self.instance:
+            self.tk.deletefilehandler(self.instance)
+            self.instance.close()
         self.tk.deletefilehandler(self.source)
         self.source.close()
         self.signal.close()
+        self.store.close()
         self.destroy()
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--install", action="store_true", help="Create per-user menu and login entries")
+    options.add_argument("--login", action="store_true", help="Start hidden at desktop login")
+    args = parser.parse_args()
+    if args.install:
+        desktop.install()
+        return
+    instance = instance_socket()
+    if instance is None:
+        return
+    try:
+        store = Store()
+        if args.login and (store.paused or not any(w.enabled for w in store.all().values())):
+            store.close()
+            instance.close()
+            return
+        window = Window(store, instance, args.login)
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        messagebox.showerror("NFC Workflows", f"Could not load saved workflows. {exc}")
+        return
+    window.mainloop()
+
+
 if __name__ == "__main__":
-    Window().mainloop()
+    main()

@@ -1,70 +1,76 @@
+"""Deterministic identity and admission tests. All IDs are synthetic."""
+
 import io
 import unittest
-from unittest.mock import Mock, patch
-import tkinter as tk
+from unittest.mock import Mock
 
-from app import Experiment, Window, summary, overlap
-from nfc_monitor import session_label
+from workflows import Pairing, TapGate
+from nfc_monitor import card_label
 from nfc_launcher import PkexecTagMonitor
 
 
+A, B = "a"*32, "b"*32
+
+
 class TestIdentity(unittest.TestCase):
-    def test_session_bound(self):
+    def test_installation_bound(self):
         fields = {7: b"\x04abcdef"}
         key = bytes(32)
-        label = session_label(fields, key)
-        self.assertEqual(label, session_label(fields, key))
+        label = card_label(fields, key)
+        self.assertEqual(label, card_label(fields, key))
         self.assertNotIn("abcdef", label)
-        self.assertNotEqual(label, session_label(fields, b"x"*32))
-        self.assertNotEqual(label, session_label({7: b"\x04abcdeg"}, key))
+        self.assertNotEqual(label, card_label(fields, b"x"*32))
+        self.assertNotEqual(label, card_label({7: b"\x04abcdeg"}, key))
 
     def test_unsupported(self):
         for fields, result in [
             ({}, "missing"), ({7: bytes(4)}, "missing"), ({7: b"\x08xyz"}, "random"),
             ({7: b"\x1fxyz"}, "nonunique"), ({7: b"abcd", 27: bytes(8)}, "ambiguous")
         ]:
-            self.assertEqual(session_label(fields, bytes(32)), result)
+            self.assertEqual(card_label(fields, bytes(32)), result)
 
-    def test_hold_and_variation(self):
-        test = Experiment()
-        for _ in range(5):
-            test.observe("a")
-        self.assertEqual(test.samples[0], ["a"])
-        test.present = False
-        test.observe("b")
-        self.assertIn("Changing", summary(test.samples[0]))
-        self.assertIn("Consistent", summary(["a"]*5))
-        self.assertFalse(overlap([["missing"], ["missing"]]))
-        self.assertTrue(overlap([["a"], ["a"]]))
+    def test_no_enrollment_by_holding(self):
+        pairing = Pairing()
+        pairing.tap(A, {})
+        pairing.tap(A, {})
+        self.assertIsNone(pairing.card)
+
+    def test_reject_mismatch_duplicate_and_rotating(self):
+        pairing = Pairing()
+        pairing.tap(A, {})
+        pairing.lift()
+        pairing.tap(B, {})
+        self.assertIsNone(pairing.first)
+        pairing.tap(A, {A: Mock()})
+        pairing.tap("random", {})
+        self.assertIsNone(pairing.first)
+        pairing.tap(B, {})
+        pairing.lift()
+        pairing.tap(B, {})
+        self.assertEqual(pairing.card, B)
+
+    def test_gate_startup_lift_bounce_and_swap(self):
+        gate = TapGate()
+        gate.ready(0)
+        self.assertFalse(gate.present(A, 0.1))
+        self.assertFalse(gate.present(A, 3))
+        gate.lost(4)
+        self.assertTrue(gate.present(A, 5))
+        self.assertFalse(gate.present(A, 60))
+        self.assertTrue(gate.present(B, 61))
+        gate.lost(62)
+        self.assertFalse(gate.present(B, 62.2))
+        self.assertFalse(gate.present(B, 65))
+        gate.lost(66)
+        self.assertTrue(gate.present(B, 67))
 
     def test_parser_rejects_raw_uid(self):
-        for value in ("a"*32, "random", "04abcd12"):
+        for value in (A, "random", "04abcd12"):
             callback = Mock()
-            monitor = PkexecTagMonitor(callback, Mock())
+            monitor = PkexecTagMonitor(callback, Mock(), key=bytes(32))
             monitor._process = Mock(stdout=io.BytesIO(f"sample {value}\n".encode()))
             monitor._read()
             if value == "04abcd12":
                 callback.assert_not_called()
             else:
                 callback.assert_called_once_with("sample", value)
-
-    @patch("app.PkexecTagMonitor")
-    def test_gui(self, monitor):
-        try:
-            window = Window()
-        except tk.TclError as exc:
-            if "display" in str(exc):
-                self.skipTest(str(exc))
-            raise
-        self.addCleanup(window.close)
-        window.post("ready", {})
-        for item in ("a", "b"):
-            for _ in range(5):
-                window.post("sample", item)
-                window.update()
-                self.assertTrue(window.next.instate(["disabled"]))
-                window.post("lost", {})
-                window.update()
-            window.next.invoke()
-        self.assertEqual(window.test.samples, [["a"]*5, ["b"]*5])
-        monitor.return_value.stop.assert_called_once()

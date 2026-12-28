@@ -105,8 +105,8 @@ def _check_status(data):
 NFCID1, ISO15693_UID = 7, 27
 
 
-def session_label(fields, key):
-    """Opaque comparison label valid only until this helper exits."""
+def card_label(fields, key):
+    """Opaque comparison label scoped to a single user database."""
     if NFCID1 in fields and ISO15693_UID in fields:
         return "ambiguous"
     if NFCID1 in fields:
@@ -216,7 +216,7 @@ class _Netlink:
                     target = _number(fields, TARGET_INDEX)
                     common = _number(fields, PROTOCOLS) & target_protocols & NFC_PROTOCOL_MASK
                     if reader is not None:
-                        reader.label = "ambiguous" if saw_target else session_label(fields, reader.key)
+                        reader.label = "ambiguous" if saw_target else card_label(fields, reader.key)
                     saw_target = True
                     if common and selected is None:
                         protocol = (common & -common).bit_length() - 1
@@ -265,6 +265,7 @@ class _Netlink:
         present = False
         target = None
         last_found = 0.0
+        last_label = None
         try:
             try:
                 self.request(self.family, DEV_UP, device)
@@ -273,8 +274,8 @@ class _Netlink:
                 if exc.errno != errno.EALREADY:
                     raise
             while not self.stopped.is_set():
-                # Bound repeat activations while a tag is held. A scan or stop
-                # command interrupts the pause. The first detection has no delay.
+                # Bound repeat activations while a tag is held. Closing the
+                # control pipe interrupts the pause. The first detection has no delay.
                 if present and reader is not None:
                     reader.pause_before_repoll()
                 try:
@@ -323,8 +324,10 @@ class _Netlink:
                         break
                     if expired:
                         emit("lost", {"device_name": name, "device_index": index})
-                    if not present or expired:
+                    changed = reader is not None and reader.label != last_label
+                    if not present or expired or changed:
                         if reader is not None:
+                            last_label = reader.label
                             emit("sample", reader.label)
                         else:
                             emit("found", {"device_name": name, "device_index": index})
@@ -430,11 +433,11 @@ _EVENTS = {line.encode("ascii"): event for event, line in _LINES.items()}
 
 
 class _Reader:
-    """Session-local comparison key. The parent can only stop monitoring."""
+    """Read one fixed-width comparison key. Subsequent input or EOF means stop."""
 
-    def __init__(self, control=None):
+    def __init__(self, control=None, key=None):
         self.control = control
-        self.key = os.urandom(32)
+        self.key = os.urandom(32) if key is None else key
         self.label = "missing"
 
     def pause_before_repoll(self):
@@ -450,10 +453,12 @@ def run_helper():
         else:
             print(_LINES[event], end="", flush=True)
 
-    if select.select([sys.stdin], [], [], 0)[0]:
+    # No filesystem paths, action definitions or card commands cross this pipe.
+    key = sys.stdin.buffer.read(32)
+    if len(key) != 32 or select.select([sys.stdin], [], [], 0)[0]:
         return  # The app stopped while the authorization dialog was open.
     monitor = NfcTagMonitor(send, lambda _message: send("error"))
-    monitor.reader = _Reader(sys.stdin.fileno())
+    monitor.reader = _Reader(sys.stdin.fileno(), key)
     monitor.run()
 
 

@@ -38,7 +38,10 @@ def _sealed_helper(source):
 class PkexecTagMonitor:
     """Launch the sealed monitor with a single polkit authorization."""
 
-    def __init__(self, on_event, on_error, device_name="nfc0"):
+    def __init__(self, on_event, on_error, *, key, device_name="nfc0"):
+        if not isinstance(key, bytes) or len(key) != 32:
+            raise ValueError("Invalid card comparison key")
+        self._key = key
         if device_name != "nfc0":
             raise ValueError("The polling helper only supports nfc0.")
         self._emit = on_event
@@ -58,7 +61,10 @@ class PkexecTagMonitor:
         with self._lock:
             self._stopped.set()
             if self._process is not None:
-                self._process.stdin.close()
+                try:
+                    self._process.stdin.close()
+                except BrokenPipeError:
+                    pass
         if self._thread is not None and self._thread is not threading.current_thread():
             # Polkit may still be awaiting a decision. Leave the worker to reap it.
             self._thread.join(timeout=0.5)
@@ -85,6 +91,11 @@ class PkexecTagMonitor:
                 return
             self._process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=snapshot)
+            try:
+                self._process.stdin.write(self._key)
+                self._process.stdin.flush()
+            except BrokenPipeError:
+                pass  # Reap the failed launch below to report its polkit status.
         self._read()
 
     def _read(self):
@@ -101,19 +112,22 @@ class PkexecTagMonitor:
                     self._emit("sample", match[1].decode("ascii"))
                     continue
                 if event not in ("found", "lost", "ready"):
-                    message = "NFC tag monitoring failed. Check the reader and reopen the test."
+                    message = "NFC tag monitoring failed. Check the reader and click Retry."
                     break
                 self._emit(event, {})
         except (OSError, ValueError, RecursionError):
             message = "Lost connection to the NFC monitor."
         finally:
-            process.stdin.close()
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                pass
             process.stdout.close()
             status = process.wait()
         if not self._stopped.is_set():
             if message is None:
                 message = {
-                    126: "NFC monitor authorization cancelled. Reopen the test to retry.",
+                    126: "NFC monitor authorization cancelled. Click Retry.",
                     127: "NFC monitor authorization failed. Check your graphical polkit agent.",
-                }.get(status, "NFC monitor stopped unexpectedly. Reopen the test to retry.")
+                }.get(status, "NFC monitor stopped unexpectedly. Click Retry.")
             self._error(message)
