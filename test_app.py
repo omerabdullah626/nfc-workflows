@@ -200,3 +200,30 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.window.zoom, 130)
         self.window.resize_text(100)
         self.assertEqual(self.window.font.metrics("linespace"), baseline)
+
+    def test_panel_controls_hidden_window_and_protects_editor(self):
+        self.pair("a"*32, "Work")
+        window = self.window
+        with patch("indicator.Indicator") as indicator:
+            window.start_indicator()
+            window.hide()
+            self.assertEqual(window.state(), "withdrawn")
+            window.post("panel", "pause")
+            window.update()
+            self.assertTrue(window.paused)
+            indicator.return_value.update.assert_called_with("Paused", True, True, False)
+            window.post("panel", "pause")
+            window.post("panel", "show")
+            window.update()
+            self.assertFalse(window.paused)
+            self.assertEqual(window.state(), "normal")
+            window.edit_selected()
+            indicator.return_value.update.assert_called_with("Editing", False, True, True)
+            window.panel_action("quit")
+            window.panel_action("pause")
+            self.assertFalse(window.paused)
+            self.assertIsNotNone(window.editor)
+            window.dashboard()
+            window.panel_action("quit")
+            self.window = None
+            indicator.return_value.close.assert_called_once()

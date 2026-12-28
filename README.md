@@ -16,7 +16,7 @@ A card needs a repeatable public identifier. Two cards that report the same iden
 Use a Linux desktop with a working kernel NFC reader named `nfc0`, Python 3.11 or later, Tk, PyGObject with GIO, and a graphical polkit agent. The reader helper needs Linux procfs and memfd sealing. The desktop integration targets GNOME with systemd-logind. No pip environment is required.
 
 ```sh
-sudo apt install git python3-tk python3-gi gir1.2-glib-2.0 libnotify-bin pkexec
+sudo apt install git python3-tk python3-gi gir1.2-glib-2.0 gir1.2-dbusmenu-glib-0.4 libnotify-bin pkexec
 git clone https://github.com/omerabdullah626/nfc-workflows.git
 cd nfc-workflows
 /usr/bin/python3 app.py --install
@@ -59,6 +59,8 @@ Use **A−** and **A+** in the top right to resize text, controls and the window
 
 ## Background operation and restarts
 
+- The **NFC Workflows** icon appears in the top bar while the app is running, including hidden startup. Click it to see reader status, open the window, pause or resume workflows, or quit. Pause and Quit are disabled while editing to protect unsaved changes.
+- On GNOME, enable the Ubuntu AppIndicators extension for the top-bar menu. Other desktops need a StatusNotifierItem host. If the panel is unavailable, the Applications launcher still works.
 - **Hide** on the dashboard keeps listening. Open **NFC Workflows** from Applications to bring the same window back. **Quit** or closing the window stops the reader for this session.
 - **Pause** persists across restarts. **Disable** affects just the selected workflow.
 - With **Start at login** enabled, the app starts hidden after desktop sign-in if at least one workflow is enabled and listening is unpaused. Keep NFC enabled. Without the optional reader service, Linux may request authorization each time the reader starts, including after a reboot. The app never stores a password.
@@ -70,6 +72,7 @@ Use **A−** and **A+** in the top right to resize text, controls and the window
 | File | Responsibility |
 | --- | --- |
 | `app.py` | Tk dashboard, single-instance window, reader events and background execution |
+| `indicator.py` | Desktop panel icon, reader status and menu commands over the session bus |
 | `editor.py` | Two-tap enrollment, application picker and ordered action editor |
 | `workflows.py` | Validation, SQLite storage, pairing and repeated-tap filtering |
 | `reader_setup.py` | Optional systemd socket and reader installation |

@@ -82,6 +82,7 @@ class Window(tk.Tk):
         self.busy = False
         self.editor = None
         self.cancel = threading.Event()
+        self.indicator = None
         self.instance = instance
         self.events = queue.SimpleQueue()
         self.source, self.signal = socket.socketpair()
@@ -210,9 +211,36 @@ class Window(tk.Tk):
         self.body = ttk.Frame(main)
         self.body.pack(fill="both", expand=True)
 
+    def start_indicator(self):
+        try:
+            from indicator import Indicator
+            self.indicator = Indicator(self.post)
+        except (ImportError, ValueError, desktop.GLib.Error):
+            # Desktops without panel support can still reopen via Applications.
+            return
+        self.update_indicator()
+
+    def update_indicator(self):
+        if self.indicator:
+            status = "Editing" if self.editor else self.status.get().removeprefix("●  ")
+            self.indicator.update(status, self.paused, bool(self.workflows), bool(self.editor))
+
+    def panel_action(self, action):
+        if action == "show":
+            self.show()
+        elif self.editor or self.confirming:
+            return
+        elif action == "pause" and self.workflows:
+            self.toggle_pause()
+        elif action == "quit":
+            self.close()
+            return True
+        return False
+
     def reader_state(self, text, color):
         self.status.set("●  " + text)
         self.chip.configure(foreground=color)
+        self.update_indicator()
 
     def toggle_login(self):
         try:
@@ -254,6 +282,7 @@ class Window(tk.Tk):
         if self.editor and not self.retry.winfo_manager():
             self.info.set("Tap a paired card to run it." if self.workflows else "Choose Add card to get started.")
         self.editor = None
+        self.update_indicator()
         self.pause_button.configure(text="Resume" if self.paused else "Pause",
                                     state="normal" if self.workflows else "disabled")
         head = ttk.Frame(self.body)
@@ -332,6 +361,7 @@ class Window(tk.Tk):
         self.pause_button.configure(state="disabled")
         self.editor = Editor(self, workflow)
         self.editor.pack(fill="both", expand=True)
+        self.update_indicator()
         if self.retry.winfo_manager() and not self.editor.card:
             self.editor.prompt.configure(text="Reader offline. Click Retry to continue.")
         elif not self.retry.winfo_manager():
@@ -447,7 +477,10 @@ class Window(tk.Tk):
             event, value, generation, stamp = self.events.get_nowait()
             if generation is not None and generation != self.generation:
                 continue
-            if event == "done":
+            if event == "panel":
+                if self.panel_action(value):
+                    return
+            elif event == "done":
                 self.busy = False
                 self.ignore_before = stamp
                 self.info.set(value)
@@ -533,6 +566,9 @@ class Window(tk.Tk):
 
     def close(self):
         self.cancel.set()
+        if self.indicator:
+            self.indicator.close()
+            self.indicator = None
         self.stop_monitor()
         if self.instance:
             self.tk.deletefilehandler(self.instance)
@@ -566,6 +602,7 @@ def main():
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
         messagebox.showerror("NFC Workflows", f"Could not load saved workflows. {exc}")
         return
+    window.start_indicator()
     window.mainloop()
 
 
