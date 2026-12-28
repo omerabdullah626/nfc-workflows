@@ -18,7 +18,7 @@ class AppChooser(tk.Toplevel):
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="Search installed applications").pack(anchor="w")
         query = tk.StringVar()
-        entry = ttk.Entry(body, textvariable=query, width=32)
+        entry = ttk.Entry(body, textvariable=query, font=owner.font, width=38)
         entry.pack(fill="x", pady=(6, 10))
         listing = tk.Listbox(body, font=owner.font, height=10, bd=0, exportselection=False,
                              selectbackground="#dbeafe", selectforeground="#142745",
@@ -83,7 +83,7 @@ class Editor(ttk.Frame):
         self.bind_button = ttk.Button(band, text="Change card", command=self.begin_pair)
         self.bind_button.pack(side="right", padx=(8, 0))
         self.prompt = ttk.Label(band, text="Card linked. Tap actions are paused during editing.",
-                                style="Band.TLabel", wraplength=owner.px(395))
+                                style="Band.TLabel", wraplength=owner.prompt_width)
         self.prompt.pack(side="left", fill="x", expand=True)
         ttk.Label(self, text="Actions in order", style="Bold.TLabel").grid(row=3, sticky="w")
         add = ttk.Frame(self)
@@ -95,8 +95,8 @@ class Editor(ttk.Frame):
         listing = ttk.Frame(self)
         listing.grid(row=5, sticky="nsew")
         self.table = ttk.Treeview(listing, columns=("number", "kind", "target"),
-                                  show="headings", selectmode="browse", height=4)
-        for key, text, width in (("number", "#", 40), ("kind", "Action", 132),
+                                  show="headings", selectmode="browse", height=3)
+        for key, text, width in (("number", "#", 40), ("kind", "Action", 186),
                                  ("target", "Destination or message", 340)):
             self.table.heading(key, text=text, anchor="w")
             self.table.column(key, width=owner.px(width), stretch=key == "target")

@@ -117,6 +117,17 @@ class Store:
             raise ValueError("Invalid card key. Restore the original database.")
 
     @property
+    def zoom(self):
+        row = self.db.execute("SELECT value FROM settings WHERE name='zoom'").fetchone()
+        return row[0] if row and row[0] in range(80, 141, 10) else 100
+
+    def set_zoom(self, percent):
+        if percent not in range(80, 141, 10):
+            raise ValueError("Invalid text size")
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('zoom', ?)", (percent,))
+
+    @property
     def paused(self):
         row = self.db.execute("SELECT value FROM settings WHERE name='paused'").fetchone()
         return bool(row and row[0])

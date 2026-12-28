@@ -53,6 +53,10 @@ The helper starts on demand as a separate dynamic user with CAP_NET_ADMIN for ke
 
 Actions are submitted in order. Apps can finish opening in a different order. An error stops the remaining steps. A tap while the editor is open or another workflow is running cannot queue a second run. Use **Edit** to change actions or replace a card. Saving commits the change. Cancel keeps the original assignment.
 
+## Adjust text size
+
+Use **A−** and **A+** in the top right to resize text, controls and the window. You can also use **Ctrl + −** and **Ctrl + +**. **Ctrl + 0** resets the size. The app remembers your zoom level between launches, and you can change it while editing a workflow.
+
 ## Background operation and restarts
 
 - **Hide** on the dashboard keeps listening. Open **NFC Workflows** from Applications to bring the same window back. **Quit** or closing the window stops the reader for this session.

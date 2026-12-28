@@ -92,15 +92,22 @@ class Window(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.bind("<Control-n>", lambda _: self.edit())
         self.bind("<Escape>", lambda _: self.dashboard() if self.editor else None)
-        self.font = ("Ubuntu", 10)
-        self.scale = max(1, min(2.4, font.Font(font=self.font).metrics("linespace") / 17))
-        width = min(self.px(760), self.winfo_screenwidth() - 42)
-        height = min(self.px(615), self.winfo_screenheight() - 90)
-        self.geometry(f"{width}x{height}")
-        self.minsize(min(self.px(675), width), min(self.px(555), height))
+        # Tk and Xft may disagree about DPI. Measure rendered type before sizing it.
+        self.font = font.Font(family="Ubuntu", size=14)
+        line = self.font.metrics("linespace")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.scale = min(max(1, line / 22, sh / 900), sw / 860, sh / 790)
+        self.base_size = max(9, round(14 * self.px(22) / line))
+        self.title_font = font.Font(family="Ubuntu", weight="bold")
+        self.bold_font = font.Font(family="Ubuntu", weight="bold")
         self.configure(bg=BG)
-        self.option_add("*Font", self.font)
+        self.zoom = store.zoom
         self.styles()
+        for key in ("plus", "equal", "KP_Add"):
+            self.bind(f"<Control-{key}>", lambda _: self.resize_text(self.zoom + 10))
+        for key in ("minus", "KP_Subtract"):
+            self.bind(f"<Control-{key}>", lambda _: self.resize_text(self.zoom - 10))
+        self.bind("<Control-0>", lambda _: self.resize_text(100))
         self.icon = tk.PhotoImage(file=str(desktop.ICON))
         self.iconphoto(True, self.icon)
         self.logo = tk.PhotoImage(file=str(desktop.BASE / "assets/nfc-signal-header.png"))
@@ -121,13 +128,37 @@ class Window(tk.Tk):
     def px(self, value):
         return round(self.scale * value)
 
+    def resize_text(self, percent):
+        percent = min(140, max(80, percent))
+        if self.zoom != percent:
+            self.store.set_zoom(percent)
+        self.zoom = percent
+        size = round(self.base_size * percent / 100)
+        self.font.configure(size=size)
+        self.bold_font.configure(size=size)
+        self.title_font.configure(size=round(size * 1.25))
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkCaptionFont"):
+            font.nametofont(name, root=self).configure(size=size)
+        # Grow the window along with the type, keeping room for desktop panels.
+        factor = max(1, percent / 100)
+        width = min(self.px(960 * factor), self.winfo_screenwidth() - self.px(28))
+        height = min(self.px(700 * factor), self.winfo_screenheight() - self.px(95))
+        self.minsize(min(self.px(820 * factor), width), min(self.px(620 * factor), height))
+        self.geometry(f"{width}x{height}")
+        self.smaller.configure(state="disabled" if percent == 80 else "normal")
+        self.larger.configure(state="disabled" if percent == 140 else "normal")
+        self.hint.configure(wraplength=width - self.px(56))
+        self.prompt_width = width - self.px(290)
+        if self.editor:
+            self.editor.prompt.configure(wraplength=self.prompt_width)
+
     def styles(self):
         s = ttk.Style(self)
         s.theme_use("clam")
         s.configure(".", font=self.font, background=BG, foreground=INK)
-        s.configure("Bold.TLabel", font=("Ubuntu", 10, "bold"))
-        s.configure("Title.TLabel", font=("Ubuntu", 15, "bold"))
-        s.configure("Brand.TLabel", font=("Ubuntu", 13, "bold"))
+        s.configure("Bold.TLabel", font=self.bold_font)
+        s.configure("Title.TLabel", font=self.title_font)
+        s.configure("Brand.TLabel", font=self.title_font)
         s.configure("Muted.TLabel", foreground=MUTED)
         s.configure("Band.TFrame", background="#e7effc")
         s.configure("Band.TLabel", foreground="#164281", background="#e7effc")
@@ -136,13 +167,14 @@ class Window(tk.Tk):
         s.map("TButton", background=[("active", "#e9eff7")],
               foreground=[("disabled", "#8b9bad")])
         s.configure("Primary.TButton", background=BLUE, foreground="white",
-                    bordercolor=BLUE, font=("Ubuntu", 10, "bold"))
+                    bordercolor=BLUE, font=self.bold_font)
         s.map("Primary.TButton", background=[("disabled", "#90addb"), ("active", "#0b469d")],
               foreground=[("disabled", "#ffffff")])
+        s.configure("TCheckbutton", indicatorsize=self.px(16))
         s.configure("TEntry", padding=self.px(5))
         s.configure("Treeview", background="white", fieldbackground="white",
-                    rowheight=self.px(37), bordercolor="#d3dcea", font=self.font)
-        s.configure("Treeview.Heading", font=("Ubuntu", 9, "bold"),
+                    rowheight=self.px(42), bordercolor="#d3dcea", font=self.font)
+        s.configure("Treeview.Heading", font=self.bold_font,
                     padding=(self.px(6), self.px(7)), foreground=MUTED, background="#edf1f6")
         s.map("Treeview", background=[("selected", "#daeaff")],
               foreground=[("selected", "#123e76")])
@@ -154,6 +186,10 @@ class Window(tk.Tk):
         top.pack(fill="x")
         ttk.Label(top, image=self.logo).pack(side="left")
         ttk.Label(top, text="NFC Workflows", style="Brand.TLabel").pack(side="left", padx=10)
+        self.smaller = ttk.Button(top, text="A−", command=lambda: self.resize_text(self.zoom - 10))
+        self.larger = ttk.Button(top, text="A+", command=lambda: self.resize_text(self.zoom + 10))
+        self.larger.pack(side="right")
+        self.smaller.pack(side="right", padx=self.px(4))
         self.retry = ttk.Button(top, text="Retry", command=self.start_monitor)
         self.chip = ttk.Label(top, textvariable=self.status, style="Bold.TLabel")
         self.chip.pack(side="right", padx=8)
@@ -168,8 +204,9 @@ class Window(tk.Tk):
         self.pause_button = ttk.Button(bottom, command=self.toggle_pause)
         self.pause_button.pack(side="right", padx=(0, 6))
         ttk.Separator(main).pack(side="bottom", fill="x", pady=self.px(10))
-        ttk.Label(main, textvariable=self.info, style="Muted.TLabel",
-                  wraplength=self.px(610), justify="left").pack(side="bottom", anchor="w", pady=(8, 0))
+        self.hint = ttk.Label(main, textvariable=self.info, style="Muted.TLabel", justify="left")
+        self.hint.pack(side="bottom", anchor="w", pady=(8, 0))
+        self.resize_text(self.zoom)
         self.body = ttk.Frame(main)
         self.body.pack(fill="both", expand=True)
 
@@ -228,7 +265,7 @@ class Window(tk.Tk):
             center = ttk.Frame(box, style="Band.TFrame")
             center.place(relx=0.5, rely=0.5, anchor="center")
             ttk.Label(center, text="Make a card your shortcut", style="Band.TLabel",
-                      font=("Ubuntu", 15, "bold")).pack()
+                      font=self.title_font).pack()
             ttk.Label(center, text="Pair a card with two taps. Choose the apps, folders and\n"
                                    "websites to open when you tap it again.",
                       style="Band.TLabel", justify="center").pack(pady=self.px(12))
@@ -244,7 +281,7 @@ class Window(tk.Tk):
         self.table = ttk.Treeview(listing, columns=("name", "steps", "status"),
                                   show="headings", selectmode="browse", height=5)
         for field, caption, width in (("name", "Workflow", 210), ("steps", "Actions", 290),
-                                      ("status", "Card", 95)):
+                                      ("status", "Card", 145)):
             self.table.heading(field, text=caption, anchor="w")
             self.table.column(field, width=self.px(width), stretch=field != "status")
         scroll = ttk.Scrollbar(listing, command=self.table.yview)

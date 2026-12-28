@@ -179,3 +179,24 @@ class WindowTests(unittest.TestCase):
         self.emit("lost")
         w.show()
         self.assertFalse(w.editor.pairing.released)
+
+    def test_zoom_keeps_unsaved_editor_and_persists(self):
+        window = self.window
+        window.edit()
+        window.editor.name.set("Reading")
+        baseline = window.font.metrics("linespace")
+        for _ in range(4):
+            window.larger.invoke()
+        window.update()
+        self.assertGreater(window.font.metrics("linespace"), baseline)
+        self.assertEqual(window.editor.name.get(), "Reading")
+        self.assertEqual(window.zoom, 140)
+        self.assertTrue(window.larger.instate(["disabled"]))
+        window.close()
+        self.window = None
+        self.open_window()
+        self.assertEqual(self.window.zoom, 140)
+        self.window.smaller.invoke()
+        self.assertEqual(self.window.zoom, 130)
+        self.window.resize_text(100)
+        self.assertEqual(self.window.font.metrics("linespace"), baseline)
