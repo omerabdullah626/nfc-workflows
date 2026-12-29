@@ -16,7 +16,7 @@ A card needs a repeatable public identifier. Two cards that report the same iden
 Use a Linux desktop with a working kernel NFC reader named `nfc0`, Python 3.11 or later, Tk, PyGObject with GIO, and a graphical polkit agent. The reader helper needs Linux procfs and memfd sealing. The desktop integration targets GNOME with systemd-logind. No pip environment is required.
 
 ```sh
-sudo apt install git python3-tk python3-gi gir1.2-glib-2.0 gir1.2-dbusmenu-glib-0.4 libnotify-bin pkexec
+sudo apt install git python3-tk python3-gi gir1.2-glib-2.0 gir1.2-dbusmenu-glib-0.4 libnotify-bin pkexec rfkill x11-xserver-utils xdg-desktop-portal-gnome
 git clone https://github.com/omerabdullah626/nfc-workflows.git
 cd nfc-workflows
 /usr/bin/python3 app.py --install
@@ -53,9 +53,11 @@ The helper starts on demand as a separate dynamic user with CAP_NET_ADMIN for ke
 
 Actions are submitted in order. Apps can finish opening in a different order. An error stops the remaining steps. A tap while the editor is open or another workflow is running cannot queue a second run. Use **Edit** to change actions or replace a card. Saving commits the change. Cancel keeps the original assignment.
 
+**Folder** opens the desktop folder chooser through the XDG portal. On GNOME, this uses the system file picker. Editing an existing folder starts there when available. Cancel keeps the original action. Only local paths are accepted. A basic Tk chooser is available if the portal cannot open.
+
 ## Adjust text size
 
-Use **A−** and **A+** in the top right to resize text, controls and the window. You can also use **Ctrl + −** and **Ctrl + +**. **Ctrl + 0** resets the size. The app remembers your zoom level between launches, and you can change it while editing a workflow.
+The window sizes itself to fit individual displays, including stacked monitors. You can drag its edges to resize it. The editor reserves room for the action list and Save button. Use **A−** and **A+** in the top right to resize text, controls and the window. You can also use **Ctrl + −** and **Ctrl + +**. **Ctrl + 0** resets the size. The app remembers your zoom level between launches, and you can change it while editing a workflow.
 
 ## Background operation and restarts
 
@@ -64,7 +66,7 @@ Use **A−** and **A+** in the top right to resize text, controls and the window
 - **Hide** on the dashboard keeps listening. Open **NFC Workflows** from Applications to bring the same window back. **Quit** or closing the window stops the reader for this session.
 - **Pause** persists across restarts. **Disable** affects just the selected workflow.
 - With **Start at login** enabled, the app starts hidden after desktop sign-in if at least one workflow is enabled and listening is unpaused. Keep NFC enabled. Without the optional reader service, Linux may request authorization each time the reader starts, including after a reboot. The app never stores a password.
-- If the reader is offline, check that NFC is on, close Laptop NFC Switch and any old test window, then select **Retry**. If a card was on the reader at startup, lift it and wait before tapping.
+- If you see **NFC off**, select **Turn on NFC**. This asks rfkill to unblock only the laptop’s nfc0 radio and starts the reader. Hardware blocks and system permissions still apply. For **Reader offline**, close competing reader apps and select **Retry**. If a card was on the reader at startup, lift it and wait before tapping.
 - The runner checks for an active, unlocked session before each action using logind and the desktop screensaver service. If it cannot confirm this, it blocks execution. Unlock and tap again.
 
 ## How it works
@@ -76,6 +78,7 @@ Use **A−** and **A+** in the top right to resize text, controls and the window
 | `editor.py` | Two-tap enrollment, application picker and ordered action editor |
 | `workflows.py` | Validation, SQLite storage, pairing and repeated-tap filtering |
 | `reader_setup.py` | Optional systemd socket and reader installation |
+| `folder_picker.py` | Native desktop folder selection and local path validation |
 | `desktop.py` | Login and menu entries, session checks, GIO launches and notifications |
 | `nfc_launcher.py`, `nfc_monitor.py` | Connect to the installed reader or launch a sealed copy through pkexec, then receive Linux NFC events |
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import socket
 import sqlite3
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -51,7 +52,10 @@ def instance_socket():
     return sock
 
 
-def radio_issue():
+RADIO_OFF = "NFC is switched off. Click Turn on NFC to start the reader."
+
+
+def radio_issue(enable=False):
     for path in Path("/sys/class/rfkill").glob("rfkill*"):
         try:
             if (path / "name").read_text().strip() != "nfc0":
@@ -59,7 +63,17 @@ def radio_issue():
             if (path / "hard").read_text().strip() == "1":
                 return "NFC is hardware blocked. Check the hardware switch, then retry."
             if (path / "soft").read_text().strip() == "1":
-                return "Turn on NFC in Laptop NFC Switch, quit that app, then click Retry."
+                if not enable:
+                    return RADIO_OFF
+                index = (path / "index").read_text().strip()
+                if not index.isdecimal():
+                    return "Cannot identify the NFC radio."
+                try:
+                    subprocess.run(["/usr/sbin/rfkill", "unblock", index], check=True,
+                                   timeout=2, stderr=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError):
+                    return "Could not enable NFC. Check radio permissions, then retry."
+                return radio_issue()
         except OSError:
             continue
     return ""
@@ -96,9 +110,10 @@ class Window(tk.Tk):
         # Tk and Xft may disagree about DPI. Measure rendered type before sizing it.
         self.font = font.Font(family="Ubuntu", size=14)
         line = self.font.metrics("linespace")
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        sw, sh = desktop.screen_bounds(self.winfo_screenwidth(), self.winfo_screenheight())
+        self.screen = sw, sh
         self.scale = min(max(1, line / 22, sh / 900), sw / 860, sh / 790)
-        self.base_size = max(9, round(14 * self.px(22) / line))
+        self.base_size = max(6, round(14 * self.px(22) / line))
         self.title_font = font.Font(family="Ubuntu", weight="bold")
         self.bold_font = font.Font(family="Ubuntu", weight="bold")
         self.configure(bg=BG)
@@ -118,6 +133,7 @@ class Window(tk.Tk):
         self.info = tk.StringVar(value="Assignments are saved on this computer.")
         self.login = tk.BooleanVar(value=desktop.login_entry().exists())
         self.layout()
+        self.bind("<Configure>", self.resized)
         self.dashboard()
         if not login:
             self.deiconify()
@@ -141,17 +157,36 @@ class Window(tk.Tk):
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkCaptionFont"):
             font.nametofont(name, root=self).configure(size=size)
         # Grow the window along with the type, keeping room for desktop panels.
-        factor = max(1, percent / 100)
-        width = min(self.px(960 * factor), self.winfo_screenwidth() - self.px(28))
-        height = min(self.px(700 * factor), self.winfo_screenheight() - self.px(95))
-        self.minsize(min(self.px(820 * factor), width), min(self.px(620 * factor), height))
+        factor = percent / 100
+        sw, sh = self.screen
+        width = min(self.px(960 * factor), sw - self.px(28))
+        height = min(self.px(700 * factor), sh - self.px(95))
+        self.update_minimum()
         self.geometry(f"{width}x{height}")
+        self.last_width = None
         self.smaller.configure(state="disabled" if percent == 80 else "normal")
         self.larger.configure(state="disabled" if percent == 140 else "normal")
-        self.hint.configure(wraplength=width - self.px(56))
-        self.prompt_width = width - self.px(290)
+        self.wrap_labels(width)
+
+    def update_minimum(self):
+        # Keep one action row visible in the editor. Toolbar padding is fixed
+        # even when text is reduced, so only scale the text-dependent share.
+        factor = self.zoom / 100
+        height = 300 + 315 * factor if self.editor else 240 + 200 * factor
+        sw, sh = self.screen
+        self.minsize(min(self.px(740 * factor), sw - self.px(28)),
+                     min(self.px(height), sh - self.px(95)))
+
+    def wrap_labels(self, width):
+        self.hint.configure(wraplength=max(1, width - self.px(56)))
+        self.prompt_width = max(1, width - self.px(235))
         if self.editor:
             self.editor.prompt.configure(wraplength=self.prompt_width)
+
+    def resized(self, event):
+        if event.widget is self and event.width > 1 and event.width != self.last_width:
+            self.last_width = event.width
+            self.wrap_labels(event.width)
 
     def styles(self):
         s = ttk.Style(self)
@@ -191,7 +226,8 @@ class Window(tk.Tk):
         self.larger = ttk.Button(top, text="A+", command=lambda: self.resize_text(self.zoom + 10))
         self.larger.pack(side="right")
         self.smaller.pack(side="right", padx=self.px(4))
-        self.retry = ttk.Button(top, text="Retry", command=self.start_monitor)
+        self.radio_off = False
+        self.retry = ttk.Button(top, text="Retry", command=self.retry_reader)
         self.chip = ttk.Label(top, textvariable=self.status, style="Bold.TLabel")
         self.chip.pack(side="right", padx=8)
         ttk.Separator(main).pack(fill="x", pady=self.px(12))
@@ -282,6 +318,7 @@ class Window(tk.Tk):
         if self.editor and not self.retry.winfo_manager():
             self.info.set("Tap a paired card to run it." if self.workflows else "Choose Add card to get started.")
         self.editor = None
+        self.update_minimum()
         self.update_indicator()
         self.pause_button.configure(text="Resume" if self.paused else "Pause",
                                     state="normal" if self.workflows else "disabled")
@@ -361,9 +398,10 @@ class Window(tk.Tk):
         self.pause_button.configure(state="disabled")
         self.editor = Editor(self, workflow)
         self.editor.pack(fill="both", expand=True)
+        self.update_minimum()
         self.update_indicator()
         if self.retry.winfo_manager() and not self.editor.card:
-            self.editor.prompt.configure(text="Reader offline. Click Retry to continue.")
+            self.editor.prompt.configure(text=f"Click {self.retry.cget('text')} to continue.")
         elif not self.retry.winfo_manager():
             self.info.set("Taps cannot launch actions while this editor is open.")
 
@@ -434,10 +472,19 @@ class Window(tk.Tk):
         except OSError:
             pass  # Tk was already signalled or the window closed.
 
+    def retry_reader(self):
+        if self.radio_off:
+            issue = radio_issue(enable=True)
+            if issue:
+                self.reader_error(issue)
+                return
+        self.start_monitor()
+
     def start_monitor(self):
         if self.monitor:
             return
         self.retry.pack_forget()
+        self.radio_off = False
         issue = radio_issue()
         if issue:
             self.reader_error(issue)
@@ -464,11 +511,13 @@ class Window(tk.Tk):
 
     def reader_error(self, message):
         self.stop_monitor()
-        self.reader_state("Reader offline", AMBER)
+        self.radio_off = message == RADIO_OFF
+        self.reader_state("NFC off" if self.radio_off else "Reader offline", AMBER)
+        self.retry.configure(text="Turn on NFC" if self.radio_off else "Retry")
         self.retry.pack(side="right", before=self.chip)
         self.info.set(message)
         if self.editor and not self.editor.card:
-            self.editor.prompt.configure(text="Reader offline. Click Retry to continue.")
+            self.editor.prompt.configure(text=f"Click {self.retry.cget('text')} to continue.")
         self.show()
 
     def receive(self, *_):

@@ -227,3 +227,37 @@ class WindowTests(unittest.TestCase):
             window.panel_action("quit")
             self.window = None
             indicator.return_value.close.assert_called_once()
+
+    def test_radio_off_offers_explicit_enable(self):
+        w = self.window
+        with patch("app.radio_issue", side_effect=[app.RADIO_OFF, "", ""]) as check:
+            w.edit()
+            self.assertEqual(w.retry.cget("text"), "Turn on NFC")
+            self.monitor.assert_not_called()
+            w.retry.invoke()
+            check.assert_any_call(enable=True)
+            self.assertFalse(w.retry.winfo_manager())
+            self.monitor.assert_called_once()
+
+    def test_folder_picker_cancel_then_add(self):
+        w = self.window
+        w.edit()
+        with patch("editor.choose_folder", side_effect=[None, str(self.path)]):
+            w.editor.pick("folder")
+            self.assertEqual(w.editor.steps, [])
+            w.editor.pick("folder")
+            self.assertEqual(w.editor.steps, [Step("folder", str(self.path))])
+
+    def test_zoom_out_shrinks_window_and_editor_can_return_to_dashboard(self):
+        w = self.window
+        with patch.object(w, "geometry") as geometry:
+            w.resize_text(100)
+            normal = geometry.call_args.args[0]
+            w.smaller.invoke()
+            smaller = geometry.call_args.args[0]
+        self.assertLess(int(smaller.split("x")[0]), int(normal.split("x")[0]))
+        minimum = w.minsize()
+        w.edit()
+        self.assertGreater(w.minsize()[1], minimum[1])
+        w.dashboard()
+        self.assertEqual(w.minsize(), minimum)

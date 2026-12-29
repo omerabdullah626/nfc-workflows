@@ -1,9 +1,10 @@
 """Local, pick-from-a-list workflow editor. No shell or card-supplied actions."""
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 import desktop
+from folder_picker import choose_folder
 from workflows import KINDS, MAX_STEPS, Pairing, Step, Workflow
 
 
@@ -71,15 +72,16 @@ class Editor(ttk.Frame):
         self.rowconfigure(5, weight=1)
         heading = "Edit workflow" if original else "New workflow"
         ttk.Label(self, text=heading, style="Title.TLabel").grid(row=0, sticky="w")
+        gap = owner.px(4)
         form = ttk.Frame(self)
-        form.grid(row=1, sticky="ew", pady=(10, 8))
+        form.grid(row=1, sticky="ew", pady=gap)
         ttk.Label(form, text="Name", style="Bold.TLabel").pack(side="left")
         self.entry = ttk.Entry(form, textvariable=self.name, font=owner.font, width=22)
         self.entry.pack(side="left", expand=True, fill="x", padx=12)
         ttk.Checkbutton(form, text="Enabled", variable=self.enabled).pack(side="right")
 
-        band = ttk.Frame(self, style="Band.TFrame", padding=12)
-        band.grid(row=2, sticky="ew", pady=(0, 12))
+        band = ttk.Frame(self, style="Band.TFrame", padding=gap)
+        band.grid(row=2, sticky="ew", pady=(0, gap))
         self.bind_button = ttk.Button(band, text="Change card", command=self.begin_pair)
         self.bind_button.pack(side="right", padx=(8, 0))
         self.prompt = ttk.Label(band, text="Card linked. Tap actions are paused during editing.",
@@ -87,7 +89,7 @@ class Editor(ttk.Frame):
         self.prompt.pack(side="left", fill="x", expand=True)
         ttk.Label(self, text="Actions in order", style="Bold.TLabel").grid(row=3, sticky="w")
         add = ttk.Frame(self)
-        add.grid(row=4, sticky="ew", pady=(6, 8))
+        add.grid(row=4, sticky="ew", pady=gap)
         for kind, label in KINDS.items():
             ttk.Button(add, text="+ " + label, command=lambda k=kind: self.pick(k)).pack(
                 side="left", padx=(0, 6))
@@ -107,7 +109,7 @@ class Editor(ttk.Frame):
         self.table.bind("<Double-1>", lambda _: self.modify())
         self.table.bind("<<TreeviewSelect>>", self.selection_changed)
         commands = ttk.Frame(self)
-        commands.grid(row=6, sticky="ew", pady=(8, 12))
+        commands.grid(row=6, sticky="ew", pady=gap)
         self.tools = []
         for label, function in (("Move up", lambda: self.move(-1)),
                                 ("Move down", lambda: self.move(1)),
@@ -187,8 +189,13 @@ class Editor(ttk.Frame):
             self.apps = desktop.installed_apps()
             value = AppChooser(self.owner, self.apps).choice
         elif kind == "folder":
-            value = filedialog.askdirectory(parent=self, title="Choose a folder",
-                                            mustexist=True, initialdir=current or None)
+            try:
+                value = choose_folder(self.owner, current)
+            except ValueError as exc:
+                messagebox.showerror("Choose a folder", str(exc), parent=self)
+                return
+            if self.owner.editor is not self:
+                return
         else:
             question = "HTTPS address" if kind == "web" else "Message to show on your desktop"
             default = "https://" if kind == "web" else "Card recognized"

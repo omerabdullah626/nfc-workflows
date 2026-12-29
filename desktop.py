@@ -3,6 +3,7 @@
 import html
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -155,3 +156,17 @@ def install():
     data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     write_launcher(data / "applications" / APP_ID)
     set_login(True)
+
+
+def screen_bounds(width, height):
+    """Fit either display. Tk reports the whole X11 desktop, including gaps."""
+    try:
+        output = subprocess.check_output(
+            ["/usr/bin/xrandr", "--listactivemonitors"], text=True,
+            stderr=subprocess.DEVNULL, timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return width, height
+    for w, h in re.findall(r"(\d+)/\d+x(\d+)/\d+[+-]\d+[+-]\d+", output):
+        if int(w) and int(h):
+            width, height = min(width, int(w)), min(height, int(h))
+    return width, height
