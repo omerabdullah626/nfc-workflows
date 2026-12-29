@@ -148,7 +148,7 @@ class Editor(ttk.Frame):
         elif self.pairing.first:
             msg = "Tap 2 of 2   ·   Repeat the same tap."
         elif self.android:
-            msg = "Tap 1 of 2   ·   Keep MaxSoft open on Emulate with your Text tag."
+            msg = "Tap 1 of 2   ·   Tap the unlocked phone with Text emulation enabled."
         else:
             msg = "Tap 1 of 2   ·   Present your card."
         self.prompt.configure(text=msg)
@@ -159,7 +159,7 @@ class Editor(ttk.Frame):
                 self.prompt.configure(text=UNSUPPORTED[label])
                 return
             if self.android and is_card(label) and not phone:
-                self.prompt.configure(text="Card ignored. Tap your phone with MaxSoft emulating Text.")
+                self.prompt.configure(text="Card ignored. Tap your phone with Text emulation enabled.")
                 return
             assigned = self.owner.workflows.copy()
             if self.original:

@@ -331,10 +331,11 @@ class Window(tk.Tk):
                 f"sudo /usr/bin/python3 -I -S {desktop.BASE / 'reader_setup.py'}", parent=self)
             return
         if messagebox.askokcancel("Pair an Android shortcut",
-                "1. Open NFC NDEF Tag Emulator by MaxSoft on your unlocked Android phone.\n\n"
-                "2. Choose Text, enter work or nfcwf:work and tap Emulate. Keep that screen open.\n\n"
-                "3. Click OK and tap twice. Lift for three seconds. Restart Emulate if it stops. "
-                "Use a different label for each shortcut. Anyone with the same label can trigger it.",
+                "For background taps, open NFC Bro → Emulate. Select Text, enter work, "
+                "tap Save payload, enable Broadcast as an NDEF tag, then press Home.\n\n"
+                "For MaxSoft, choose Text and keep Emulate open.\n\n"
+                "Click OK. Tap the unlocked phone twice, lifting for three seconds between taps. "
+                "Anyone with the same text can trigger this shortcut.",
                 parent=self):
             self.edit(android=True)
 

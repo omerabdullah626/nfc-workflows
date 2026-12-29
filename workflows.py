@@ -14,8 +14,8 @@ UNSUPPORTED = {
     "ambiguous": "Multiple targets detected. Present just one card.",
     "random": "No Type 4 connection. Lift away and tap again with the phone unlocked.",
     "phone_link": "Connection lost. Keep the phone still over the reader until the tap registers.",
-    "phone_select": "Phone detected. Start Emulate in MaxSoft and hold the unlocked phone still.",
-    "phone_file": "Could not read a public NDEF file. Restart emulation in Text mode.",
+    "phone_select": "Phone detected. Enable NFC Bro broadcast or open MaxSoft Emulate.",
+    "phone_file": "Check the saved Text tag and enable broadcasting in your NFC app.",
     "phone_text": "Use a single Text record such as nfcwf:work, without spaces or quotes.",
     "nonunique": "This card uses a non-unique identifier. Try another card.",
 }

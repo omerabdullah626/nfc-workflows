@@ -72,3 +72,30 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(first, read_phone(exchange(msg, cc), KEY, threading.Event()))
         self.assertNotEqual(first, phone_label(text_record(b"nfcwf:work"), KEY))
         self.assertNotEqual(first, phone_label(text_record(b"play"), KEY))
+
+    def test_nfc_bro_v1_saved_text_matches_maxsoft_across_taps(self):
+        # Model v1.0.0 NdefHceService's file selection and offset reads.
+        message = text_record(b"work")
+        files = {0xe103: bytes.fromhex("000f20003b00340406e1047fff00ff"),
+                 0xe104: len(message).to_bytes(2, "big") + message}
+        selected = None
+        raw = Mock()
+
+        def send(command):
+            nonlocal selected
+            data = b""
+            if command == bytes.fromhex("00a4040007d276000085010100"):
+                selected = None
+            elif command.startswith(bytes.fromhex("00a4000c02")):
+                selected = files[int.from_bytes(command[5:], "big")]
+            else:
+                self.assertEqual(command[:2], b"\x00\xb0")
+                offset = int.from_bytes(command[2:4], "big")
+                data = selected[offset:offset + command[4]]
+            raw.recv.return_value = b"\0" + data + b"\x90\0"
+
+        raw.sendall.side_effect = send
+        expected = read_phone(exchange(message), KEY, threading.Event())
+        self.assertTrue(is_card(expected))
+        for _ in range(3):
+            self.assertEqual(read_phone(raw, KEY, threading.Event()), expected)

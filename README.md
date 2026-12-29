@@ -55,15 +55,22 @@ Actions are submitted in order. Apps can finish opening in a different order. An
 
 **Folder** opens the desktop folder chooser through the XDG portal. On GNOME, this uses the system file picker. Editing an existing folder starts there when available. Cancel keeps the original action. Only local paths are accepted. A basic Tk chooser is available if the portal cannot open.
 
-## Android shortcuts without a companion app
+## Android shortcuts
 
 Android HCE can present a different [identifier on every tap](https://developer.android.com/develop/connectivity/nfc/hce). The desktop uses a short public text record for these taps. Two phones sharing the same text will trigger the same workflow.
 
-1. If you installed the password-free service before this update, quit NFC Workflows and run `sudo /usr/bin/python3 -I -S reader_setup.py` once in this checkout. Reopen the app. Existing card pairings remain valid.
-2. Install [NFC NDEF Tag Emulator by MaxSoft](https://play.google.com/store/apps/details?id=com.maxsoft.ndeftagemulator) on an NFC and HCE capable Android phone. Enable NFC and unlock the phone.
-3. Create a **Text** tag such as `work` or `nfcwf:work`. Save it in **My Tags** and tap **Emulate**. Leave the emulation screen open.
-4. Select **Android setup** on the laptop. Follow the two-tap prompts, lifting the phone completely in between. Restart emulation if the phone stops sharing. Save a notification as a first test.
-5. Repeat with `nfcwf:study` for a second workflow. To run a workflow, emulate its saved tag and tap once. The Android app advertises a Quick Settings tile for starting a default tag.
+### Tap from the home screen
+
+On an unlocked Android phone with NFC and HCE, try [NFC Bro v1.0.0](https://github.com/MarcoZorn/nfc-bro/releases/tag/v1.0.0). This is a third-party GitHub APK. Its [Android service](https://github.com/MarcoZorn/nfc-bro/blob/v1.0.0/app/src/main/java/it/zorn/nfcbro/hce/NdefHceService.kt) responds with the saved tag when the reader selects it. Its public text is available to nearby readers while broadcasting, so use a harmless shortcut name.
+
+1. In **Emulate**, select **Text**, enter `work` and tap **Save payload**. For an existing assignment, use the exact same text as before.
+2. Turn on **Broadcast as an NDEF tag** and press Home. Leave phone NFC enabled. If Android asks which app should respond, choose NFC Bro.
+3. For a new shortcut, choose **Android setup** in NFC Workflows. Tap twice, lifting the phone for three seconds between taps. Save a notification as a first test.
+4. With the laptop listening, unlock the phone and tap again from the home screen. No app launch should be needed. Screen-off operation depends on the device. The desktop reader has been tested with simulated NFC Bro responses.
+
+### Manual emulation
+
+[NFC NDEF Tag Emulator by MaxSoft](https://play.google.com/store/apps/details?id=com.maxsoft.ndeftagemulator) also works. Select **Text**, save a tag in **My Tags**, tap **Emulate**, and keep its screen open. Restart emulation between taps if it stops. Use **Android setup** for a new assignment.
 
 The reader tries the NFC Forum Type 4 NDEF application only on ISO 14443-A targets reporting a random ID. It accepts one short UTF-8 Text record containing 1–48 ASCII letters, digits, underscores or hyphens. The prefix `nfcwf:` is optional. Labels are case-sensitive and the prefix counts as part of the label, so use the same saved tag each time. It never treats the text as a command or URL. The desktop stores only a keyed comparison value for the label. Anyone can reproduce a public tag, so never use this for authentication. Two real MaxSoft taps with changing Android IDs were matched on a Linux NXP reader. Compatibility can vary by handset and reader.
 
