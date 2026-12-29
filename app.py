@@ -311,12 +311,39 @@ class Window(tk.Tk):
         rows = self.table.selection()
         return self.workflows.get(rows[0]) if rows else None
 
+    def phone_setup(self):
+        if self.busy or self.editor or self.confirming:
+            return
+        self.confirming = True
+        try:
+            self.phone_instructions()
+        finally:
+            self.confirming = False
+            self.ignore_before = now()
+
+    def phone_instructions(self):
+        from nfc_launcher import phone_reader_current
+
+        if not phone_reader_current():
+            messagebox.showinfo("Update the reader",
+                "Quit NFC Workflows and run this once in Terminal, then reopen the app. "
+                "Your card pairings will stay saved.\n\n"
+                f"sudo /usr/bin/python3 -I -S {desktop.BASE / 'reader_setup.py'}", parent=self)
+            return
+        if messagebox.askokcancel("Pair an Android shortcut",
+                "1. Open NFC NDEF Tag Emulator by MaxSoft on your unlocked Android phone.\n\n"
+                "2. Select Text, enter nfcwf:work and tap Emulate. Keep that screen open.\n\n"
+                "3. Click OK and tap twice, lifting the phone between prompts. "
+                "Use a different label for each shortcut. Anyone with the same label can trigger it.",
+                parent=self):
+            self.edit()
+
     def dashboard(self, select=None):
         self.ignore_before = now()
         for widget in self.body.winfo_children():
             widget.destroy()
         if self.editor and not self.retry.winfo_manager():
-            self.info.set("Tap a paired card to run it." if self.workflows else "Choose Add card to get started.")
+            self.info.set("Tap a paired card or phone to run it." if self.workflows else "Choose Add card to get started.")
         self.editor = None
         self.update_minimum()
         self.update_indicator()
@@ -324,7 +351,9 @@ class Window(tk.Tk):
                                     state="normal" if self.workflows else "disabled")
         head = ttk.Frame(self.body)
         head.pack(fill="x", pady=(0, self.px(10)))
-        ttk.Label(head, text="Card workflows", style="Title.TLabel").pack(side="left")
+        ttk.Label(head, text="Workflows", style="Title.TLabel").pack(side="left")
+        phone = ttk.Button(head, text="Android setup", command=self.phone_setup)
+        phone.pack(side="right", padx=self.px(5))
         if not self.workflows:
             box = ttk.Frame(self.body, style="Band.TFrame", padding=18)
             box.pack(fill="both", expand=True)
@@ -562,7 +591,7 @@ class Window(tk.Tk):
         elif self.gate.held:
             self.info.set("Lift the card left on the reader, then tap again.")
         else:
-            self.info.set("Tap a paired card to run it. Hide keeps the reader active.")
+            self.info.set("Tap a paired card or phone to run it. Hide keeps the reader active.")
 
     def confirm_release(self):
         if self.editor and self.gate.held is None:
@@ -583,7 +612,7 @@ class Window(tk.Tk):
         if not is_card(label):
             self.info.set(UNSUPPORTED.get(label, "Unsupported card."))
         elif label not in self.workflows:
-            self.info.set("Unassigned card. Choose Add card to pair it.")
+            self.info.set("Unassigned tap. Choose Add card or Android setup to pair it.")
         else:
             self.run(self.workflows[label])
 

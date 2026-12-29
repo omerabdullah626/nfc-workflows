@@ -141,11 +141,11 @@ class Editor(ttk.Frame):
         if not self.owner.ready:
             msg = "Waiting for the reader. Approve the system prompt if shown."
         elif self.owner.gate.held is not None:
-            msg = "Lift the card and wait for the tap prompt."
+            msg = "Lift away and wait for the tap prompt."
         elif self.pairing.first:
-            msg = "Tap 2 of 2   ·   Present the same card again."
+            msg = "Tap 2 of 2   ·   Repeat the same tap."
         else:
-            msg = "Tap 1 of 2   ·   Present one card to the reader."
+            msg = "Tap 1 of 2   ·   Present a card or emulating phone."
         self.prompt.configure(text=msg)
 
     def tap(self, label):

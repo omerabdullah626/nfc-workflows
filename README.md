@@ -9,7 +9,7 @@ Tap a card you already carry to run a saved series of desktop actions on Linux. 
 | Metro card | Open your editor, project folder and issue tracker |
 | Library card | Open your reading folder and course website, then show a reminder |
 
-A card needs a repeatable public identifier. Two cards that report the same identifier cannot be told apart. Phones and Android emulation are outside the scope of this release.
+A card needs a repeatable public identifier. Two cards that report the same identifier cannot be told apart. Android phones can also present a saved text shortcut using an existing tag emulator. This feature is experimental.
 
 ## Install on Ubuntu
 
@@ -55,6 +55,18 @@ Actions are submitted in order. Apps can finish opening in a different order. An
 
 **Folder** opens the desktop folder chooser through the XDG portal. On GNOME, this uses the system file picker. Editing an existing folder starts there when available. Cancel keeps the original action. Only local paths are accepted. A basic Tk chooser is available if the portal cannot open.
 
+## Android shortcuts without a companion app
+
+Android HCE can present a different [identifier on every tap](https://developer.android.com/develop/connectivity/nfc/hce). The desktop uses a short public text record for these taps. Two phones sharing the same text will trigger the same workflow.
+
+1. If you installed the password-free service before this update, quit NFC Workflows and run `sudo /usr/bin/python3 -I -S reader_setup.py` once in this checkout. Reopen the app. Existing card pairings remain valid.
+2. Install [NFC NDEF Tag Emulator by MaxSoft](https://play.google.com/store/apps/details?id=com.maxsoft.ndeftagemulator) on an NFC and HCE capable Android phone. Enable NFC and unlock the phone.
+3. Create a **Text** tag containing exactly `nfcwf:work`. Save it in **My Tags** and tap **Emulate**. Leave the emulation screen open.
+4. Select **Android setup** on the laptop. Follow the two-tap prompts, lifting the phone completely in between. Restart emulation if the phone stops sharing. Save a notification as a first test.
+5. Repeat with `nfcwf:study` for a second workflow. To run a workflow, emulate its saved tag and tap once. The Android app advertises a Quick Settings tile for starting a default tag.
+
+The reader tries the NFC Forum Type 4 NDEF application only on ISO 14443-A targets reporting a random ID. It accepts one short UTF-8 Text record with the case-sensitive prefix `nfcwf:` and 1–48 ASCII letters, digits, underscores or hyphens. It never treats the text as a command or URL. The desktop stores only a keyed comparison value for the label. Anyone can reproduce a public tag, so never use this for authentication. Android emulation has been tested with simulated reader exchanges. A physical phone and reader still need to be tested together.
+
 ## Adjust text size
 
 The window sizes itself to fit individual displays, including stacked monitors. You can drag its edges to resize it. The editor reserves room for the action list and Save button. Use **A−** and **A+** in the top right to resize text, controls and the window. You can also use **Ctrl + −** and **Ctrl + +**. **Ctrl + 0** resets the size. The app remembers your zoom level between launches, and you can change it while editing a workflow.
@@ -86,7 +98,7 @@ The helper waits for kernel events when idle. While a card is present it checks 
 
 The helper turns an NFCID1 or ISO 15693 UID into a keyed comparison value. The app saves that value, its local comparison key, settings and workflow definitions in `~/.local/share/nfc-workflows/workflows.sqlite3` (under `$XDG_DATA_HOME` if configured). The database is private to the user and unencrypted. Keep secrets out of URLs and notification text. Back up the entire database with the app closed to preserve assignments.
 
-Raw identifiers are never saved. No card files are read and no commands come from the card. Only the reader helper runs with elevated privileges. **Use cards for low-risk shortcuts only.** Identifiers may be copied, shared or change over time. They cannot prove who is holding a card.
+Raw identifiers are never saved. Stable cards use the public identifier alone. For random-ID Type 4 targets, the helper attempts a bounded public NDEF read. Actions always come from the local workflow. Only the reader helper runs with elevated privileges. **Use cards for low-risk shortcuts only.** Identifiers may be copied, shared or change over time. They cannot prove who is holding a card.
 
 ## Verify a change
 
@@ -96,4 +108,4 @@ Raw identifiers are never saved. No card files are read and no commands come fro
 
 Tests use simulated reader events and temporary databases. GUI tests require a display and skip when unavailable. For a hardware check, give two cards different notifications, hold each in place to check for repeats, then restart and sign in. Authorize the reader if prompted and verify both cards again before opening the dashboard.
 
-Derived from [Laptop NFC Switch](https://github.com/omerabdullah626/laptop-nfc-switch/tree/e4af852), reusing its Linux reader, sealed launcher and icon. Radio controls remain in that separate project.
+Derived from [Laptop NFC Switch](https://github.com/omerabdullah626/laptop-nfc-switch/tree/e4af852), reusing its Linux reader, sealed launcher and icon. The full radio controls remain in that separate project.

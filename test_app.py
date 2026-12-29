@@ -261,3 +261,16 @@ class WindowTests(unittest.TestCase):
         self.assertGreater(w.minsize()[1], minimum[1])
         w.dashboard()
         self.assertEqual(w.minsize(), minimum)
+
+    def test_phone_setup_checks_system_reader_before_pairing(self):
+        w = self.window
+        with patch("nfc_launcher.phone_reader_current", return_value=False), \
+                patch("app.messagebox.showinfo") as info:
+            w.phone_setup()
+            self.assertIn("reader_setup.py", info.call_args.args[1])
+            self.assertIsNone(w.editor)
+        with patch("nfc_launcher.phone_reader_current", return_value=True), \
+                patch("app.messagebox.askokcancel", return_value=True):
+            w.phone_setup()
+            self.assertIsNotNone(w.editor)
+            self.assertFalse(w.confirming)

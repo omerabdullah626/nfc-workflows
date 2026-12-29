@@ -24,6 +24,17 @@ def service_installed():
     return _UNIT.exists() or _SOCKET.exists()
 
 
+def phone_reader_current():
+    """An older system copy still works for cards but cannot read NDEF shortcuts."""
+    if not service_installed():
+        return True
+    try:
+        installed = Path("/usr/local/lib/nfc-workflows-monitor.py")
+        return installed.read_bytes() == _SOURCE.read_bytes()
+    except OSError:
+        return False
+
+
 @contextmanager
 def _sealed_helper(source):
     """Freeze the verified bytes before opening the authorization dialog."""

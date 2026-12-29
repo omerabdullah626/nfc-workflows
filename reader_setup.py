@@ -12,7 +12,7 @@ UNITS = Path("/etc/systemd/system")
 SOCKET = "nfc-workflows.socket"
 SERVICE = "nfc-workflows@.service"
 HELPER = Path("/usr/local/lib/nfc-workflows-monitor.py")
-DIGEST = "0c55597e8300e01e94f87fb5a15f6d3f56b30b015e138b1f319e3fbdbf6650f5"
+DIGEST = "57816d0f08425a9bfca1cc654fa5cd0843cf616556a51c96d06c8c26e268e3aa"
 SYSTEMCTL = "/usr/bin/systemctl"
 
 

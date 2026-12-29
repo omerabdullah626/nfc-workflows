@@ -12,7 +12,7 @@ KINDS = {"app": "Application", "folder": "Folder", "web": "Website", "note": "No
 UNSUPPORTED = {
     "missing": "No supported public ID. Try a different card.",
     "ambiguous": "Multiple targets detected. Present just one card.",
-    "random": "This card reports a random ID. Try another card.",
+    "random": "Random ID. For Android, select Android setup and emulate a text tag.",
     "nonunique": "This card uses a non-unique identifier. Try another card.",
 }
 MAX_STEPS = 20
@@ -213,7 +213,7 @@ class Pairing:
 
     def tap(self, label, assigned):
         if self.card:
-            return "Card paired. Save to apply your changes."
+            return "Paired. Save to apply your changes."
         if not is_card(label) or label in assigned:
             self.first = None
             self.released = False
@@ -222,10 +222,10 @@ class Pairing:
             return UNSUPPORTED.get(label, "Unsupported card.")
         if self.first is None:
             self.first = label
-            return "First tap recorded. Lift the card and wait for the next prompt."
+            return "First tap recorded. Lift away and wait for the next prompt."
         if not self.released or self.first != label:
             self.first = None
             self.released = False
-            return "Cards did not match. Lift all cards and try again."
+            return "Taps did not match. Lift away and try again."
         self.card = label
-        return "Card paired. Save to apply your changes."
+        return "Paired. Save to apply your changes."

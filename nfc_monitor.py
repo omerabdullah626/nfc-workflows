@@ -127,6 +127,59 @@ def card_label(fields, key):
     return hashlib.blake2b(namespace + uid, key=key, digest_size=16).hexdigest()
 
 
+def phone_label(message, key):
+    """Accept one short NFC Forum Text record with an explicit workflow name."""
+    if (len(message) < 6 or message[:2] != b"\xd1\x01" or
+            message[2] != len(message) - 4 or message[3] != ord("T")):
+        return "random"
+    language_len = message[4]
+    if language_len > 63 or not re.fullmatch(rb"[a-zA-Z0-9-]*", message[5:5+language_len]):
+        return "random"  # Reject reserved bits and UTF-16.
+    text = message[5+language_len:]
+    if not re.fullmatch(rb"nfcwf:[A-Za-z0-9_-]{1,48}", text):
+        return "random"
+    return hashlib.blake2b(b"phone\0" + text, key=key, digest_size=16).hexdigest()
+
+
+def read_phone(raw, key, stopped):
+    """Read only a public, short Type 4 NDEF message. Never try wallet applications."""
+    deadline = time.monotonic() + 1.5
+
+    def exchange(command):
+        remaining = deadline - time.monotonic()
+        if stopped.is_set() or remaining <= 0:
+            raise TimeoutError
+        raw.settimeout(min(remaining, 0.6))
+        raw.sendall(command)
+        packet = raw.recv(260)
+        if len(packet) < 3 or packet[0] != 0 or packet[-2:] != b"\x90\x00":
+            raise ValueError
+        return packet[1:-2]
+
+    def read(offset, length):
+        data = exchange(struct.pack(">BBHB", 0, 0xb0, offset, length))
+        if len(data) != length:
+            raise ValueError
+        return data
+
+    try:
+        exchange(bytes.fromhex("00 A4 04 00 07 D2760000850101 00"))
+        exchange(bytes.fromhex("00 A4 00 0C 02 E103"))
+        cc = read(0, 15)
+        chunk = int.from_bytes(cc[3:5], "big")
+        if (cc[7:9] != b"\x04\x06" or cc[13] or chunk < 15 or
+                cc[9:11] in (b"\0\0", b"\xe1\x03", b"\xff\xff")):
+            return "random"
+        exchange(bytes.fromhex("00 A4 00 0C 02") + cc[9:11])
+        size = int.from_bytes(read(0, 2), "big")
+        if not 12 <= size <= 122 or size + 2 > int.from_bytes(cc[11:13], "big"):
+            return "random"
+        data = b"".join(read(2 + i, min(chunk, size - i)) for i in range(0, size, chunk))
+        return phone_label(data, key)
+    except (OSError, ValueError):
+        return "random"
+
+
 class _Stopped(Exception):
     """A request was cancelled by the monitor's owner."""
 
@@ -266,6 +319,7 @@ class _Netlink:
         target = None
         last_found = 0.0
         last_label = None
+        held_phone = None
         try:
             try:
                 self.request(self.family, DEV_UP, device)
@@ -313,6 +367,15 @@ class _Netlink:
                         with closing(socket.socket(AF_NFC, socket.SOCK_SEQPACKET,
                                                    NFC_SOCKPROTO_RAW)) as raw:
                             _connect_target(raw, index, target, protocol)
+                            if reader is not None and protocol == 4 and reader.label == "random":
+                                # HCE may stop responding after a successful read. Keep one
+                                # presentation until removal, without repeated APDU exchanges.
+                                if not present or expired or held_phone is None:
+                                    value = read_phone(raw, reader.key, self.stopped)
+                                    held_phone = None if value == "random" else value
+                                reader.label = held_phone or "random"
+                            else:
+                                held_phone = None
                     except OSError as exc:
                         gone_errors = {errno.ENODEV, errno.ENXIO, errno.ENOTCONN,
                                        getattr(errno, "EHOSTDOWN", -1)}

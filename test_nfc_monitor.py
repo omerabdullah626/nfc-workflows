@@ -237,6 +237,25 @@ class MonitorTests(unittest.TestCase):
             label = nfc_monitor.card_label({7: uid}, reader.key)
             self.assertEqual(self.events.get(timeout=1), ("sample", label))
 
+    def test_hce_samples_once_even_when_uid_changes_while_held(self):
+        self.monitor.reader = nfc_monitor._Reader(key=bytes(32))
+        self.sock.device = INDEX + attr(2, b"nfc2\0") + number(3, 0x30)
+        self.sock.start_events = [found(), found()]
+        ids = iter([b"\x08abc", b"\x08xyz"])
+
+        def dump(seq):
+            target = number(4, 99) + number(3, 0x30) + attr(7, next(ids))
+            return [message(8, target, seq, flags=2), done(seq)]
+
+        self.sock.dump = dump
+        with patch("nfc_monitor.read_phone", return_value="a"*32) as read:
+            self.monitor.start()
+            self.assertEqual(self.events.get(timeout=1), ("ready", {}))
+            self.assertEqual(self.events.get(timeout=1), ("sample", "a"*32))
+            self.assertTrue(self.sock.third_started.wait(2))
+            self.assertTrue(self.events.empty())
+            read.assert_called_once()
+
     def test_multiple_targets_are_not_selected_for_actions(self):
         self.monitor.reader = nfc_monitor._Reader()
         self.sock.start_events = [found()]
