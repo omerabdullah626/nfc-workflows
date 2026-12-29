@@ -12,7 +12,11 @@ KINDS = {"app": "Application", "folder": "Folder", "web": "Website", "note": "No
 UNSUPPORTED = {
     "missing": "No supported public ID. Try a different card.",
     "ambiguous": "Multiple targets detected. Present just one card.",
-    "random": "Random ID. For Android, select Android setup and emulate a text tag.",
+    "random": "No Type 4 connection. Lift away and tap again with the phone unlocked.",
+    "phone_link": "Connection lost. Keep the phone still over the reader until the tap registers.",
+    "phone_select": "Phone detected. Start Emulate in MaxSoft and hold the unlocked phone still.",
+    "phone_file": "Could not read a public NDEF file. Restart emulation in Text mode.",
+    "phone_text": "Use a single Text record such as nfcwf:work, without spaces or quotes.",
     "nonunique": "This card uses a non-unique identifier. Try another card.",
 }
 MAX_STEPS = 20
@@ -218,7 +222,7 @@ class Pairing:
             self.first = None
             self.released = False
             if label in assigned:
-                return f'Already assigned to “{assigned[label].name}”. Try another card.'
+                return f'Already assigned to “{assigned[label].name}”. Try another trigger.'
             return UNSUPPORTED.get(label, "Unsupported card.")
         if self.first is None:
             self.first = label

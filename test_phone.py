@@ -55,9 +55,20 @@ class PhoneTests(unittest.TestCase):
         for err in (TimeoutError(), b"\0\x69\x82"):
             raw = Mock()
             raw.recv.side_effect = [err]
-            self.assertEqual(read_phone(raw, KEY, threading.Event()), "random")
+            expected = "phone_link" if isinstance(err, TimeoutError) else "phone_select"
+            self.assertEqual(read_phone(raw, KEY, threading.Event()), expected)
             self.assertEqual(raw.sendall.call_count, 1)
         for raw, count in ((exchange(text_record(), CC[:13]+b"\xff\xff"), 3),
                            (exchange(b"a"*123), 5)):
-            self.assertEqual(read_phone(raw, KEY, threading.Event()), "random")
+            self.assertEqual(read_phone(raw, KEY, threading.Event()), "phone_file")
             self.assertEqual(raw.sendall.call_count, count)
+
+    def test_short_text_matches_two_independent_presentations(self):
+        cc = bytes.fromhex("000f2000ff00ff0406e1040fff00ff")
+        msg = text_record(b"work")
+        self.assertEqual(len(msg), 11)
+        first = read_phone(exchange(msg, cc), KEY, threading.Event())
+        self.assertTrue(is_card(first))
+        self.assertEqual(first, read_phone(exchange(msg, cc), KEY, threading.Event()))
+        self.assertNotEqual(first, phone_label(text_record(b"nfcwf:work"), KEY))
+        self.assertNotEqual(first, phone_label(text_record(b"play"), KEY))

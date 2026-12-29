@@ -61,11 +61,13 @@ Android HCE can present a different [identifier on every tap](https://developer.
 
 1. If you installed the password-free service before this update, quit NFC Workflows and run `sudo /usr/bin/python3 -I -S reader_setup.py` once in this checkout. Reopen the app. Existing card pairings remain valid.
 2. Install [NFC NDEF Tag Emulator by MaxSoft](https://play.google.com/store/apps/details?id=com.maxsoft.ndeftagemulator) on an NFC and HCE capable Android phone. Enable NFC and unlock the phone.
-3. Create a **Text** tag containing exactly `nfcwf:work`. Save it in **My Tags** and tap **Emulate**. Leave the emulation screen open.
+3. Create a **Text** tag such as `work` or `nfcwf:work`. Save it in **My Tags** and tap **Emulate**. Leave the emulation screen open.
 4. Select **Android setup** on the laptop. Follow the two-tap prompts, lifting the phone completely in between. Restart emulation if the phone stops sharing. Save a notification as a first test.
 5. Repeat with `nfcwf:study` for a second workflow. To run a workflow, emulate its saved tag and tap once. The Android app advertises a Quick Settings tile for starting a default tag.
 
-The reader tries the NFC Forum Type 4 NDEF application only on ISO 14443-A targets reporting a random ID. It accepts one short UTF-8 Text record with the case-sensitive prefix `nfcwf:` and 1–48 ASCII letters, digits, underscores or hyphens. It never treats the text as a command or URL. The desktop stores only a keyed comparison value for the label. Anyone can reproduce a public tag, so never use this for authentication. Android emulation has been tested with simulated reader exchanges. A physical phone and reader still need to be tested together.
+The reader tries the NFC Forum Type 4 NDEF application only on ISO 14443-A targets reporting a random ID. It accepts one short UTF-8 Text record containing 1–48 ASCII letters, digits, underscores or hyphens. The prefix `nfcwf:` is optional. Labels are case-sensitive and the prefix counts as part of the label, so use the same saved tag each time. It never treats the text as a command or URL. The desktop stores only a keyed comparison value for the label. Anyone can reproduce a public tag, so never use this for authentication. Two real MaxSoft taps with changing Android IDs were matched on a Linux NXP reader. Compatibility can vary by handset and reader.
+
+If a phone is detected but the app cannot select its NFC application, lift it, restart **Emulate** and tap again. Android setup ignores ordinary card IDs. To diagnose the exchange, quit Workflows and run `sudo /usr/bin/python3 -I -S nfc_monitor.py --check-phone` from this checkout. Present the same tag twice, waiting for the removal prompt. This prints protocol status and sizes without printing IDs, tag text or comparison values. It exits after two successful reads, or press Ctrl+C.
 
 ## Adjust text size
 

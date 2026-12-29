@@ -251,7 +251,7 @@ class MonitorTests(unittest.TestCase):
         with patch("nfc_monitor.read_phone", return_value="a"*32) as read:
             self.monitor.start()
             self.assertEqual(self.events.get(timeout=1), ("ready", {}))
-            self.assertEqual(self.events.get(timeout=1), ("sample", "a"*32))
+            self.assertEqual(self.events.get(timeout=1), ("phone", "a"*32))
             self.assertTrue(self.sock.third_started.wait(2))
             self.assertTrue(self.events.empty())
             read.assert_called_once()

@@ -5,7 +5,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import desktop
 from folder_picker import choose_folder
-from workflows import KINDS, MAX_STEPS, Pairing, Step, Workflow
+from workflows import KINDS, MAX_STEPS, UNSUPPORTED, Pairing, Step, Workflow, is_card
 
 
 class AppChooser(tk.Toplevel):
@@ -58,9 +58,10 @@ class AppChooser(tk.Toplevel):
 
 
 class Editor(ttk.Frame):
-    def __init__(self, owner, original=None):
+    def __init__(self, owner, original=None, *, android=False):
         super().__init__(owner.body)
         self.owner = owner
+        self.android = android
         self.original = original
         self.pairing = None
         self.card = original.card if original else None
@@ -71,6 +72,8 @@ class Editor(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(5, weight=1)
         heading = "Edit workflow" if original else "New workflow"
+        if android:
+            heading = "Pair Android phone"
         ttk.Label(self, text=heading, style="Title.TLabel").grid(row=0, sticky="w")
         gap = owner.px(4)
         form = ttk.Frame(self)
@@ -84,7 +87,7 @@ class Editor(ttk.Frame):
         band.grid(row=2, sticky="ew", pady=(0, gap))
         self.bind_button = ttk.Button(band, text="Change card", command=self.begin_pair)
         self.bind_button.pack(side="right", padx=(8, 0))
-        self.prompt = ttk.Label(band, text="Card linked. Tap actions are paused during editing.",
+        self.prompt = ttk.Label(band, text="Trigger linked. Tap actions are paused during editing.",
                                 style="Band.TLabel", wraplength=owner.prompt_width)
         self.prompt.pack(side="left", fill="x", expand=True)
         ttk.Label(self, text="Actions in order", style="Bold.TLabel").grid(row=3, sticky="w")
@@ -122,7 +125,7 @@ class Editor(ttk.Frame):
         ttk.Button(footer, text="Save workflow", style="Primary.TButton",
                    command=self.save).pack(side="right")
         ttk.Button(footer, text="Cancel", command=owner.dashboard).pack(side="right", padx=8)
-        ttk.Label(footer, text="Use cards for shortcuts only.", style="Muted.TLabel").pack(side="left")
+        ttk.Label(footer, text="For shortcuts only.", style="Muted.TLabel").pack(side="left")
         self.refresh()
         if not original:
             self.begin_pair()
@@ -144,23 +147,33 @@ class Editor(ttk.Frame):
             msg = "Lift away and wait for the tap prompt."
         elif self.pairing.first:
             msg = "Tap 2 of 2   ·   Repeat the same tap."
+        elif self.android:
+            msg = "Tap 1 of 2   ·   Keep MaxSoft open on Emulate with your Text tag."
         else:
-            msg = "Tap 1 of 2   ·   Present a card or emulating phone."
+            msg = "Tap 1 of 2   ·   Present your card."
         self.prompt.configure(text=msg)
 
-    def tap(self, label):
+    def tap(self, label, *, phone=False):
         if self.pairing and not self.card:
+            if self.android and label in UNSUPPORTED:
+                self.prompt.configure(text=UNSUPPORTED[label])
+                return
+            if self.android and is_card(label) and not phone:
+                self.prompt.configure(text="Card ignored. Tap your phone with MaxSoft emulating Text.")
+                return
             assigned = self.owner.workflows.copy()
             if self.original:
                 assigned.pop(self.original.card, None)
             message = self.pairing.tap(label, assigned)
             self.card = self.pairing.card
+            if self.android and self.card:
+                message = "Phone paired. Save to apply your changes."
             self.prompt.configure(text=message)
 
     def lift(self):
         if self.pairing and not self.card:
             self.pairing.lift()
-            if self.pairing.first or self.prompt.cget("text").startswith("Lift the card"):
+            if self.pairing.first or self.prompt.cget("text").startswith("Lift away"):
                 self.help_pair()
 
     def refresh(self, position=0):

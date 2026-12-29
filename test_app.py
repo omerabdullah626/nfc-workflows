@@ -274,3 +274,37 @@ class WindowTests(unittest.TestCase):
             w.phone_setup()
             self.assertIsNotNone(w.editor)
             self.assertFalse(w.confirming)
+
+    def test_android_setup_rejects_card_and_recovers_from_failed_phone(self):
+        with patch("nfc_launcher.phone_reader_current", return_value=True), \
+                patch("app.messagebox.askokcancel", return_value=True):
+            self.window.phone_setup()
+        w = self.window
+        editor = w.editor
+        self.assertTrue(editor.android)
+        self.arm()
+        self.emit("sample", "a"*32)
+        self.assertIsNone(editor.pairing.first)
+        self.assertIn("ignored", editor.prompt.cget("text"))
+        self.emit("lost")
+        self.emit("sample", "phone_select")
+        self.assertIn("MaxSoft", editor.prompt.cget("text"))
+        self.assertNotIn("Android setup", editor.prompt.cget("text"))
+        self.emit("lost")
+        self.emit("phone", "b"*32)
+        self.assertIsNone(editor.card)
+        self.emit("lost")
+        w.gate.released["b"*32] -= 1
+        w.confirm_release()
+        self.emit("phone", "b"*32)
+        self.assertEqual(editor.card, "b"*32)
+        editor.name.set("Work")
+        editor.steps = [Step("note", "Confirmed")]
+        editor.save()
+        self.actions.assert_not_called()
+        w.close()
+        self.open_window(login=True)
+        self.arm()
+        self.emit("phone", "b"*32)
+        self.wait_done()
+        self.actions.assert_called_once_with(Step("note", "Confirmed"), "Work")

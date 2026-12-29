@@ -136,12 +136,12 @@ def phone_label(message, key):
     if language_len > 63 or not re.fullmatch(rb"[a-zA-Z0-9-]*", message[5:5+language_len]):
         return "random"  # Reject reserved bits and UTF-16.
     text = message[5+language_len:]
-    if not re.fullmatch(rb"nfcwf:[A-Za-z0-9_-]{1,48}", text):
+    if not re.fullmatch(rb"(?:nfcwf:)?[A-Za-z0-9_-]{1,48}", text):
         return "random"
     return hashlib.blake2b(b"phone\0" + text, key=key, digest_size=16).hexdigest()
 
 
-def read_phone(raw, key, stopped):
+def read_phone(raw, key, stopped, trace=None):
     """Read only a public, short Type 4 NDEF message. Never try wallet applications."""
     deadline = time.monotonic() + 1.5
 
@@ -152,6 +152,9 @@ def read_phone(raw, key, stopped):
         raw.settimeout(min(remaining, 0.6))
         raw.sendall(command)
         packet = raw.recv(260)
+        if trace:
+            status = packet[-2:].hex() if len(packet) >= 3 else "short"
+            trace(f"{stage}  status={status}  data length={max(0, len(packet)-3)}")
         if len(packet) < 3 or packet[0] != 0 or packet[-2:] != b"\x90\x00":
             raise ValueError
         return packet[1:-2]
@@ -163,21 +166,40 @@ def read_phone(raw, key, stopped):
         return data
 
     try:
+        stage = "NDEF select"
         exchange(bytes.fromhex("00 A4 04 00 07 D2760000850101 00"))
+        stage = "CC select"
         exchange(bytes.fromhex("00 A4 00 0C 02 E103"))
+        stage = "CC read"
         cc = read(0, 15)
         chunk = int.from_bytes(cc[3:5], "big")
         if (cc[7:9] != b"\x04\x06" or cc[13] or chunk < 15 or
                 cc[9:11] in (b"\0\0", b"\xe1\x03", b"\xff\xff")):
-            return "random"
+            return "phone_file"
+        stage = "File select"
         exchange(bytes.fromhex("00 A4 00 0C 02") + cc[9:11])
+        stage = "Length read"
         size = int.from_bytes(read(0, 2), "big")
-        if not 12 <= size <= 122 or size + 2 > int.from_bytes(cc[11:13], "big"):
-            return "random"
+        capacity = int.from_bytes(cc[11:13], "big")
+        if trace:
+            trace(f"NDEF length={size}, advertised capacity={capacity}, chunk={chunk}")
+        if not 6 <= size <= 122 or size + 2 > capacity:
+            return "phone_file"
+        stage = "Message read"
         data = b"".join(read(2 + i, min(chunk, size - i)) for i in range(0, size, chunk))
-        return phone_label(data, key)
-    except (OSError, ValueError):
-        return "random"
+        if trace:
+            if data[:2] == b"\xd1\x01" and data[3] == 84:
+                trace(f"Text record, language length={data[4] & 63}, UTF16={bool(data[4] & 128)}")
+            else:
+                trace(f"Other format. Short={bool(data[0] & 16)}, TNF={data[0]&7}, type length={data[1]}")
+        label = phone_label(data, key)
+        return "phone_text" if label == "random" else label
+    except (OSError, ValueError) as exc:
+        if trace:
+            trace(f"{stage}  {type(exc).__name__}")
+        if isinstance(exc, OSError):
+            return "phone_link"
+        return "phone_select" if stage == "NDEF select" else "phone_file"
 
 
 class _Stopped(Exception):
@@ -273,6 +295,8 @@ class _Netlink:
                     saw_target = True
                     if common and selected is None:
                         protocol = (common & -common).bit_length() - 1
+                        if reader and reader.label == "random" and common & (1 << 4):
+                            protocol = 4
                         selected = target, protocol
                     # Attribute views also reference the unused UID bytes.
                     # Release the datagram before blocking for another part.
@@ -367,13 +391,17 @@ class _Netlink:
                         with closing(socket.socket(AF_NFC, socket.SOCK_SEQPACKET,
                                                    NFC_SOCKPROTO_RAW)) as raw:
                             _connect_target(raw, index, target, protocol)
+                            if reader and reader.trace and not present:
+                                reader.trace(f"Protocol {protocol}, random ID={reader.label == 'random'}")
                             if reader is not None and protocol == 4 and reader.label == "random":
                                 # HCE may stop responding after a successful read. Keep one
                                 # presentation until removal, without repeated APDU exchanges.
                                 if not present or expired or held_phone is None:
-                                    value = read_phone(raw, reader.key, self.stopped)
-                                    held_phone = None if value == "random" else value
-                                reader.label = held_phone or "random"
+                                    value = read_phone(raw, reader.key, self.stopped, reader.trace)
+                                    held_phone = value if re.fullmatch("[0-9a-f]{32}", value) else None
+                                    reader.label = value
+                                else:
+                                    reader.label = held_phone
                             else:
                                 held_phone = None
                     except OSError as exc:
@@ -391,7 +419,7 @@ class _Netlink:
                     if not present or expired or changed:
                         if reader is not None:
                             last_label = reader.label
-                            emit("sample", reader.label)
+                            emit("phone" if held_phone else "sample", reader.label)
                         else:
                             emit("found", {"device_name": name, "device_index": index})
                     present = True
@@ -500,10 +528,13 @@ class _Reader:
 
     def __init__(self, control=None, key=None):
         self.control = control
+        self.trace = None
         self.key = os.urandom(32) if key is None else key
         self.label = "missing"
 
     def pause_before_repoll(self):
+        if self.control is None and self.trace:
+            time.sleep(HELD_TAG_INTERVAL)
         if self.control is not None and select.select([self.control], [], [], HELD_TAG_INTERVAL)[0]:
             raise _Stopped
 
@@ -511,8 +542,8 @@ class _Reader:
 def run_helper():
     """Only monitor nfc0. EOF stops the helper. No caller-supplied card commands."""
     def send(event, _info=None):
-        if event == "sample":
-            print("sample", _info, flush=True)
+        if event in ("sample", "phone"):
+            print(event, _info, flush=True)
         else:
             print(_LINES[event], end="", flush=True)
 
@@ -525,7 +556,41 @@ def run_helper():
     monitor.run()
 
 
+def check_phone():
+    """Interactive two-tap diagnostic. Never output an identifier or tag contents."""
+    first = None
+    reader = _Reader()
+    reader.trace = lambda text: print(text, flush=True)
+
+    def event(kind, value):
+        nonlocal first
+        if kind == "ready":
+            print("Ready. Tap and hold the emulating phone.", flush=True)
+        elif kind == "lost":
+            print("Ready for next tap.", flush=True)
+        elif kind in ("sample", "phone"):
+            if kind != "phone":
+                print("Lift away. Restart Text emulation and tap again. Ctrl+C to stop.", flush=True)
+                return
+            if first is None:
+                first = value
+                print("First tap read. Lift away and restart Emulate if it stopped.", flush=True)
+            else:
+                print("Two taps matched." if value == first else "Two taps differed.", flush=True)
+                raise _Stopped
+
+    monitor = NfcTagMonitor(event, lambda msg: print("Reader unavailable.", msg, flush=True))
+    monitor.reader = reader
+    try:
+        monitor.run()
+    except KeyboardInterrupt:
+        pass
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-phone"]:
+        check_phone()
+        sys.exit(0)
     if sys.argv[1:] != ["--monitor"]:
         sys.exit(2)
     run_helper()

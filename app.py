@@ -332,11 +332,11 @@ class Window(tk.Tk):
             return
         if messagebox.askokcancel("Pair an Android shortcut",
                 "1. Open NFC NDEF Tag Emulator by MaxSoft on your unlocked Android phone.\n\n"
-                "2. Select Text, enter nfcwf:work and tap Emulate. Keep that screen open.\n\n"
-                "3. Click OK and tap twice, lifting the phone between prompts. "
+                "2. Choose Text, enter work or nfcwf:work and tap Emulate. Keep that screen open.\n\n"
+                "3. Click OK and tap twice. Lift for three seconds. Restart Emulate if it stops. "
                 "Use a different label for each shortcut. Anyone with the same label can trigger it.",
                 parent=self):
-            self.edit()
+            self.edit(android=True)
 
     def dashboard(self, select=None):
         self.ignore_before = now()
@@ -418,14 +418,14 @@ class Window(tk.Tk):
         if self.selected():
             self.edit(self.selected())
 
-    def edit(self, workflow=None):
+    def edit(self, workflow=None, *, android=False):
         if self.editor or self.busy:
             return
         self.ignore_before = now()
         for widget in self.body.winfo_children():
             widget.destroy()
         self.pause_button.configure(state="disabled")
-        self.editor = Editor(self, workflow)
+        self.editor = Editor(self, workflow, android=android)
         self.editor.pack(fill="both", expand=True)
         self.update_minimum()
         self.update_indicator()
@@ -442,7 +442,7 @@ class Window(tk.Tk):
             return
         self.workflows = self.store.all()
         self.dashboard(workflow.card)
-        self.info.set(f"Saved “{workflow.name}”. Lift the card before tapping again."
+        self.info.set(f"Saved “{workflow.name}”. Lift away before tapping again."
                       if workflow.enabled else f"Disabled “{workflow.name}”.")
         if self.paused:
             self.info.set("Saved. Resume workflows to enable tap actions.")
@@ -577,8 +577,8 @@ class Window(tk.Tk):
                     if self.lift_job is not None:
                         self.after_cancel(self.lift_job)
                     self.lift_job = self.after(680, self.confirm_release)
-            elif event == "sample":
-                self.on_card(value, stamp)
+            elif event in ("sample", "phone"):
+                self.on_card(value, stamp, phone=event == "phone")
 
     def arm(self, generation):
         if self.ready or generation != self.generation or not self.monitor:
@@ -589,7 +589,7 @@ class Window(tk.Tk):
             self.info.set("Taps cannot launch actions while this editor is open.")
             self.editor.help_pair()
         elif self.gate.held:
-            self.info.set("Lift the card left on the reader, then tap again.")
+            self.info.set("Lift away from the reader, then tap again.")
         else:
             self.info.set("Tap a paired card or phone to run it. Hide keeps the reader active.")
 
@@ -597,15 +597,15 @@ class Window(tk.Tk):
         if self.editor and self.gate.held is None:
             self.editor.lift()
 
-    def on_card(self, label, stamp):
+    def on_card(self, label, stamp, *, phone=False):
         if not self.gate.present(label, stamp):
             if self.editor and not self.editor.card:
-                self.editor.prompt.configure(text="Lift the card. Wait before tapping again.")
+                self.editor.prompt.configure(text="Lift away. Wait before tapping again.")
             return
         if not self.ready or self.confirming or stamp < self.ignore_before or now() - stamp > 2:
             return
         if self.editor:
-            self.editor.tap(label)
+            self.editor.tap(label, phone=phone)
             return
         if self.paused:
             return
@@ -622,7 +622,7 @@ class Window(tk.Tk):
 
     def run(self, workflow):
         if self.busy:
-            self.info.set("Another workflow is running. Lift the card and tap again.")
+            self.info.set("Another workflow is running. Lift away and tap again.")
             return
         if self.paused or self.editor or not workflow.enabled:
             self.info.set("This workflow is paused or disabled.")

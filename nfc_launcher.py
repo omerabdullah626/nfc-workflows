@@ -158,7 +158,13 @@ class TagMonitor:
                 if not line or self._stopped.is_set():
                     break
                 event = _EVENTS.get(line)
-                match = re.fullmatch(rb"sample ([0-9a-f]{32}|missing|random|nonunique|ambiguous)\n", line)
+                phone = re.fullmatch(rb"phone ([0-9a-f]{32})\n", line)
+                if phone:
+                    self._emit("phone", phone[1].decode("ascii"))
+                    continue
+                match = re.fullmatch(
+                    rb"sample ([0-9a-f]{32}|missing|random|nonunique|ambiguous|"
+                    rb"phone_link|phone_select|phone_file|phone_text)\n", line)
                 if match:
                     self._emit("sample", match[1].decode("ascii"))
                     continue
